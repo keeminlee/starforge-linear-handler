@@ -2,7 +2,7 @@
 // Run: node --test handler.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { handle as handleWith, handleTag, prOf, tagPrsWith } from './handler.mjs';
+import { handle as handleWith, handleTag, prOf, tagPrsWith, joinPrsWith } from './handler.mjs';
 const handle = (ev, L, opts) => handleWith(ev, { linear: L, files: async () => ['tools/x.mjs'] }, opts);
 
 const STATES = ['Backlog', 'Ready', 'Queued', 'Building', 'In Review', 'On the Train', 'Awaiting Settlement', 'Hotfixed', 'Shipped', 'Gated', 'Needs a Sitting', "Darko's Call"];
@@ -24,7 +24,8 @@ const event = (action, o = {}) => ({
   repository: { full_name: o.repo ?? 'postmark-town/postmark-office' },
   pull_request: {
     number: 51, draft: o.draft ?? false, merged: o.merged ?? false, body: o.body ?? 'closes WLD-51',
-    base: { ref: o.base ?? 'train/2026-w43' }, head: { ref: o.head ?? 'wld-51-fix', repo: { full_name: o.headRepo ?? o.repo ?? 'postmark-town/postmark-office' } },
+    base: { ref: o.base ?? 'train/2026-w43' }, head: { ref: o.head ?? 'wld-51-fix', sha: o.headSha, repo: { full_name: o.headRepo ?? o.repo ?? 'postmark-town/postmark-office' } },
+    merge_commit_sha: o.mergeSha,
     user: { login: o.author ?? 'bevel-starforge[bot]' },
     merged_by: o.merged ? { login: o.mergedBy ?? 'wright-starforge' } : null,
   },
@@ -252,6 +253,116 @@ test('STAR-203 tag mode: a repo with no release tags (the town, world) or a non-
   }
   const v = await handleTag({ ref: 'refs/tags/v1', repository: { full_name: REPO } }, { linear: boom, tagPrs: boom });
   assert.match(v.check.summary, /not a release tag/);
+});
+
+// ── POS-1358: a Project's branch, and a join (project/* into train/*) ──
+// The join's range is read by the tag's own reader (prsOfRange), from the train's tip before the merge to the Project's head.
+const PROJECT = 'project/hodos-table';
+const joinEvent = (action = 'closed', o = {}) => event(action, { head: PROJECT, base: 'train/2026-w50', body: '', merged: action === 'closed', mergeSha: 'mmm', headSha: 'hhh', ...o });
+function joinApi(over = {}) {
+  const routes = {
+    [`/repos/${REPO}/git/commits/mmm`]: { parents: [{ sha: 'bbb' }, { sha: 'hhh' }] },
+    [`/repos/${REPO}/compare/bbb...hhh`]: { ahead_by: 6, commits: ['Merge pull request #7 from x/wld-7-build', 'wld-7: a build commit', 'Merge pull request #8 from x/wld-8-build', 'Merge pull request #9 from x/take-main', 'Merge pull request #10 from x/wld-10-build', 'Merge branch main'].map((message) => ({ commit: { message } })) },
+    [`/repos/${REPO}/pulls/7`]: apiPr(7, { base: PROJECT, head: 'wld-7-build', body: 'closes WLD-7' }),
+    [`/repos/${REPO}/pulls/8`]: apiPr(8, { base: PROJECT, head: 'wld-8-build', body: 'closes WLD-8' }),
+    [`/repos/${REPO}/pulls/9`]: apiPr(9, { base: PROJECT, head: 'take-main/2026-w50', body: '', title: 'train/2026-w50 takes main at abc' }),
+    [`/repos/${REPO}/pulls/10`]: apiPr(10, { base: 'main', head: 'wld-10-build', body: 'closes WLD-10' }),
+    ...over,
+  };
+  const served = [];
+  const api = async (path) => { served.push(path); if (!(path in routes)) throw new Error(`unexpected GitHub read ${path}`); return routes[path]; };
+  api.served = served;
+  return api;
+}
+const joinDeps = (L, api = joinApi()) => ({ linear: L, joinPrs: (pr) => joinPrsWith(api, pr) });
+
+test('POS-1358: a PR into a Project\'s branch moves its issue on a draft, holds it at the merge with one note, never twice', async () => {
+  const L = stubLinear({ 'WLD-51': { state: 'Queued' } });
+  await handle(event('opened', { base: PROJECT, draft: true }), L);
+  assert.deepEqual(L.calls, [['state', 'id-WLD-51', 's-Building']], 'a draft into a Project opens Building');
+  const ready = stubLinear({ 'WLD-51': { state: 'Building' } });
+  await handle(event('ready_for_review', { base: PROJECT }), ready);
+  assert.deepEqual(ready.calls, [['state', 'id-WLD-51', 's-In Review']], 'a ready closes into a Project is In Review');
+  const merged = stubLinear({ 'WLD-51': { state: 'In Review' } });
+  const r = await handle(event('closed', { base: PROJECT, merged: true }), merged);
+  assert.deepEqual(merged.calls.map((c) => c[0]), ['comment'], 'the merge writes a note and no state');
+  assert.match(merged.calls[0][2], /merged into project\/hodos-table, a Project's branch: WLD-51 holds its state/);
+  const again = stubLinear({ 'WLD-51': { state: 'In Review', handlerNotes: [r.note] } });
+  await handle(event('closed', { base: PROJECT, merged: true }), again);
+  assert.deepEqual(again.calls, []);
+});
+test('POS-1358 control: the same draft into a train still opens the issue to Building', async () => {
+  const L = stubLinear({ 'WLD-51': { state: 'Queued' } });
+  await handle(event('opened', { draft: true }), L);
+  assert.deepEqual(L.calls, [['state', 'id-WLD-51', 's-Building']]);
+});
+test('POS-1358: the join\'s range is read from the train\'s tip before the merge to the Project\'s head, by the tag\'s reader', async () => {
+  const api = joinApi();
+  const pr = prOf(joinEvent());
+  assert.equal(pr.mergeSha, 'mmm'); assert.equal(pr.headSha, 'hhh');
+  const { prs } = await joinPrsWith(api, pr);
+  assert.deepEqual(prs.map((p) => [p.number, p.base]), [[7, PROJECT], [8, PROJECT], [9, PROJECT], [10, 'main']]);
+  assert.deepEqual(api.served.slice(0, 2), [`/repos/${REPO}/git/commits/mmm`, `/repos/${REPO}/compare/bbb...hhh`]);
+});
+test('POS-1358: a merged join moves the issue of every PR merged into the Project\'s branch to On the Train, with a note each, and nothing else', async () => {
+  const L = stubLinear({ 'WLD-7': { state: 'Building' }, 'WLD-8': { state: 'In Review' }, 'WLD-10': { state: 'In Review' }, 'WLD-51': { state: 'In Review' } });
+  const hand = await handleWith(joinEvent(), joinDeps(L));
+  assert.deepEqual(L.calls.filter((c) => c[0] === 'state'), [['state', 'id-WLD-7', 's-On the Train'], ['state', 'id-WLD-8', 's-On the Train']]);
+  assert.deepEqual(L.calls.filter((c) => c[0] === 'comment').map((c) => c[1]), ['id-WLD-7', 'id-WLD-8']);
+  assert.match(L.calls.find((c) => c[0] === 'comment')[2], /postmark-office#51 joined project\/hodos-table to train\/2026-w50, and contains postmark-office#7, which closes WLD-7: WLD-7 is On the Train\./);
+  assert.equal(hand.move, null); assert.match(hand.check.summary, /a Project joining a train/);
+});
+test('POS-1358: the join PR names no issue, so Linear is read only for the range\'s issues', async () => {
+  const asked = [];
+  const L = { ...stubLinear({ 'WLD-7': { state: 'Building' }, 'WLD-8': { state: 'In Review' } }), issue: async (k) => { asked.push(k); return null; } };
+  await handleWith(joinEvent('closed', { body: 'closes WLD-51' }), joinDeps(L));
+  assert.deepEqual(asked, ['WLD-7', 'WLD-8']);
+});
+test('POS-1358: a re-run of a merged join is quiet (the issues are On the Train; a note is never posted twice), and a dry run writes nothing', async () => {
+  const done = stubLinear({ 'WLD-7': { state: 'On the Train' }, 'WLD-8': { state: 'On the Train' } });
+  await handleWith(joinEvent(), joinDeps(done));
+  assert.deepEqual(done.calls, []);
+  const dry = stubLinear({ 'WLD-7': { state: 'Building' }, 'WLD-8': { state: 'Building' } });
+  const r = await handleWith(joinEvent(), joinDeps(dry), { dry: true });
+  assert.deepEqual(dry.calls, []); assert.match(r.did[0], /WLD-7: Building → On the Train/);
+  const noted = stubLinear({ 'WLD-7': { state: 'Building', handlerNotes: [r.did[1].replace(/^WLD-7: note "/, '').replace(/"$/, '')] }, 'WLD-8': { state: 'Done' } });
+  await handleWith(joinEvent(), joinDeps(noted));
+  assert.deepEqual(noted.calls.map((c) => c[0]), ['state']);
+});
+test('POS-1358: the range is read only for a merged join by one of ours: not on open, not closed unmerged, not a stranger\'s, not an ordinary train PR, not a Project\'s branch into main', async () => {
+  let reads = 0;
+  const L = stubLinear({ 'WLD-7': { state: 'Building' } });
+  const deps = { linear: L, joinPrs: async () => { reads += 1; return { prs: [] }; } };
+  await handleWith(joinEvent('opened'), deps);
+  await handleWith(joinEvent('closed', { merged: false }), deps);
+  await handleWith(joinEvent('closed', { author: 'foundoutanyway' }), deps);
+  await handleWith(joinEvent('closed', { mergedBy: 'someone-else' }), deps);
+  await handleWith(event('closed', { merged: true }), deps);
+  await handleWith(joinEvent('closed', { base: 'main' }), deps);
+  assert.equal(reads, 0);
+  await handleWith(joinEvent(), deps);
+  assert.equal(reads, 1);
+});
+test('POS-1358: a join with no merge commit in the event, a ship-sized range or no reader is a note for a hand, and no Linear client', async () => {
+  let made = 0;
+  const linear = async () => { made += 1; return null; };
+  const bare = await handleWith(joinEvent('closed', { mergeSha: undefined }), { linear, joinPrs: (pr) => joinPrsWith(joinApi(), pr) });
+  assert.match(bare.did[0], /no merge commit or head sha/);
+  const big = joinApi({ [`/repos/${REPO}/compare/bbb...hhh`]: { ahead_by: 400, commits: Array.from({ length: 250 }, () => ({ commit: { message: 'x (#1)' } })) } });
+  const r = await handleWith(joinEvent(), { linear, joinPrs: (pr) => joinPrsWith(big, pr) });
+  assert.match(r.did[0], /too many to read as a join; a hand reads it/);
+  const none = await handleWith(joinEvent(), { linear });
+  assert.match(none.did[0], /no range reader was given/);
+  assert.equal(made, 0);
+});
+test('POS-1358: a team without On the Train fails the step after the other issues are done; any other GitHub failure fails the run before a move', async () => {
+  const L = { ...stubLinear({ 'WLD-7': { state: 'Building' }, 'WLD-8': { state: 'Building' } }), stateId: async (_t, n) => (n === 'On the Train' ? null : `s-${n}`) };
+  await assert.rejects(() => handleWith(joinEvent(), joinDeps(L)), /WLD-7: team of WLD-7 has no state "On the Train"; WLD-8: team of WLD-8 has no state "On the Train"/);
+  const L2 = stubLinear({ 'WLD-7': { state: 'Building' } });
+  const whole = joinApi();
+  const api = async (path) => { if (path.endsWith('/pulls/8')) throw Object.assign(new Error('HTTP 502'), { status: 502 }); return whole(path); };
+  await assert.rejects(() => handleWith(joinEvent(), joinDeps(L2, api)), /502/);
+  assert.deepEqual(L2.calls, []);
 });
 
 test('#8: a dry run says the note, and a repeat says "note already there"', async () => {
