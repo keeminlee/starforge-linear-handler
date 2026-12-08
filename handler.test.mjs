@@ -276,17 +276,20 @@ function joinApi(over = {}) {
 }
 const joinDeps = (L, api = joinApi()) => ({ linear: L, joinPrs: (pr) => joinPrsWith(api, pr) });
 
-test('POS-1358: a PR into a Project\'s branch writes no state: one note, never twice, and a draft opens without moving the issue', async () => {
+test('POS-1358: a PR into a Project\'s branch moves its issue on a draft, holds it at the merge with one note, never twice', async () => {
   const L = stubLinear({ 'WLD-51': { state: 'Queued' } });
-  const r = await handle(event('opened', { base: PROJECT, draft: true }), L);
-  assert.deepEqual(L.calls.map((c) => c[0]), ['comment']);
-  assert.match(L.calls[0][2], /is into project\/hodos-table, a Project's branch: WLD-51 holds its state/);
-  const again = stubLinear({ 'WLD-51': { state: 'Queued', handlerNotes: [r.note] } });
+  await handle(event('opened', { base: PROJECT, draft: true }), L);
+  assert.deepEqual(L.calls, [['state', 'id-WLD-51', 's-Building']], 'a draft into a Project opens Building');
+  const ready = stubLinear({ 'WLD-51': { state: 'Building' } });
+  await handle(event('ready_for_review', { base: PROJECT }), ready);
+  assert.deepEqual(ready.calls, [['state', 'id-WLD-51', 's-In Review']], 'a ready closes into a Project is In Review');
+  const merged = stubLinear({ 'WLD-51': { state: 'In Review' } });
+  const r = await handle(event('closed', { base: PROJECT, merged: true }), merged);
+  assert.deepEqual(merged.calls.map((c) => c[0]), ['comment'], 'the merge writes a note and no state');
+  assert.match(merged.calls[0][2], /merged into project\/hodos-table, a Project's branch: WLD-51 holds its state/);
+  const again = stubLinear({ 'WLD-51': { state: 'In Review', handlerNotes: [r.note] } });
   await handle(event('closed', { base: PROJECT, merged: true }), again);
   assert.deepEqual(again.calls, []);
-  const merged = stubLinear({ 'WLD-51': { state: 'In Review' } });
-  await handle(event('closed', { base: PROJECT, merged: true }), merged);
-  assert.deepEqual(merged.calls.map((c) => c[0]), ['comment']);
 });
 test('POS-1358 control: the same draft into a train still opens the issue to Building', async () => {
   const L = stubLinear({ 'WLD-51': { state: 'Queued' } });

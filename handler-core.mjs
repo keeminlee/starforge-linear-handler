@@ -188,14 +188,6 @@ export function decide({ event, pr, issue }) {
     return { move: null, ladder: null, check, note: `${label(pr)}: ${mismatch}, so nothing moved; fix one of them.` };
   }
 
-  // a PR into a Project's branch holds its issue's state, whatever the event (POS-1358): one note, in words that never
-  // depend on the event (review-handler #7); the move comes when the Project is joined to a train
-  if (isProjectBase(pr.base)) {
-    if (event === 'converted_to_draft') return { move: null, note: null, ladder: null, check };
-    return { move: null, ladder: null, check: { ...check, summary: `${check.summary}; base ${pr.base} is a Project's branch` },
-      note: `${label(pr)} is into ${pr.base}, a Project's branch: ${key} holds its state. Merged into the Project's branch, it moves when the Project is joined to a train.` };
-  }
-
   // the lead's FIX (canon rule 7): its worker turns the PR back to draft, and the issue goes back to Building; the one
   // move backwards the handler makes on its own, and only from In Review
   if (event === 'converted_to_draft') {
@@ -225,6 +217,14 @@ export function decide({ event, pr, issue }) {
   }
   if (kind === 'unsure') {
     return { move: null, ladder: rungOf(pr.author), check, note: `Unsure (${label(pr)} merged): does it finish ${key}? ${d.error ? `The PR had ${d.error}. ` : ''}Asking up the ladder; the state holds until someone is sure.` };
+  }
+  // a merge into a Project's branch holds the issue where it is (POS-1358): open, ready and FIX move it as for any base
+  // (TRACKING: Building on a draft, In Review on a ready `closes`, back to Building on a FIX), because the lead's fit word
+  // is given only in In Review. The merge is what is held: the issue moves On the Train when the Project joins a train.
+  // An unsure and a part were handled above, so they climb or move as they do for any base.
+  if (isProjectBase(pr.base)) {
+    return { move: null, ladder: null, check: { ...check, summary: `${check.summary}; base ${pr.base} is a Project's branch` },
+      note: `${label(pr)} merged into ${pr.base}, a Project's branch: ${key} holds its state. It moves when the Project is joined to a train.` };
   }
   if (DONE_STATES.has(issue.state)) {
     // a done state is never moved back (STAR-203): a hotfix's train copy merging after its tag lands here, and there is nothing to set by hand
@@ -347,7 +347,8 @@ export function decideJoin({ join, pr, issue, kind = 'closes' }) {
   const what = `${label(join)} joined ${join.headRef} to ${join.base}, and contains ${label(pr)}`;
   if (kind === 'unsure') return { move: null, note: `${what}, an unsure for ${key} (it did not say it finishes it): ${key} stays in ${s}.` };
   if (RED_ZONE.has(s)) return { move: null, note: `${what}, which closes ${key}, but ${key} stays in ${s} (red zone: only a hand moves it out). On the Train is what it should read.` };
-  if (forward(s, 'On the Train')) return { move: 'On the Train', note: `${what}, which closes ${key}: ${key} is On the Train.` };
+  // only the states a lane is in, as an ordinary merge (LANE_STATES): a Backlog, Ready or Queued issue is a hand's
+  if (LANE_STATES.has(s) && forward(s, 'On the Train')) return { move: 'On the Train', note: `${what}, which closes ${key}: ${key} is On the Train.` };
   return { move: null, note: `${what}, which closes ${key}, but ${key} is in ${s}, so nothing moved; set it by hand.` };
 }
 
