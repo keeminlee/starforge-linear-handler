@@ -136,11 +136,12 @@ export const TOWN_LAW_FILES = new Set(['TOWN-RULES.md', 'STAMPS.md', 'MAIL.md', 
 export const townCodePath = (f) => /^tools\//.test(String(f)) || /\.(?:mjs|js)$/.test(String(f)) || TOWN_LAW_FILES.has(String(f)) || /^CONTRIBUTING[^/]*\.md$/.test(String(f));
 const isMainBase = (base) => base === 'main' || base === 'master';
 
-// A Project's branch (POS-1358, "Assumed, not ruled", line 4, 8 December 2026: Wright's assumption, on Darko's word that day to assume the rulings and report after): one branch per Project,
+// A Project's branch (POS-1358, "Assumed, not ruled", lines 2–4, 8 December 2026: Wright's assumption, on Darko's word that day to assume the rulings and report after): one branch per Project,
 // `project/<slug>`, the same name in every repo. A build PR into it merges the work into the Project, and the Project
 // joins a train by a merge commit, `project/<slug>` into `train/<week>` (never a squash). Joining a train is
 // Integrating's: until then the issues hold their state.
-/** A PR whose base is a Project's branch: its issue holds its state; it moves when the Project joins a train. */
+/** A PR whose base is a Project's branch. Open, ready and FIX move its issue as for any base; only the merge holds the
+ *  issue (one note), and it moves On the Train when the Project joins a train. */
 export const isProjectBase = (base) => /^project\/\S+$/.test(String(base ?? ''));
 /** A join: a Project's branch into a train. Like a takes-main PR it carries no issue by design; on merge, the issues of the
  *  PRs in the Project's range move to On the Train (joinIntents, decideJoin). */
@@ -218,20 +219,21 @@ export function decide({ event, pr, issue }) {
   if (kind === 'unsure') {
     return { move: null, ladder: rungOf(pr.author), check, note: `Unsure (${label(pr)} merged): does it finish ${key}? ${d.error ? `The PR had ${d.error}. ` : ''}Asking up the ladder; the state holds until someone is sure.` };
   }
-  // a merge into a Project's branch holds the issue where it is (POS-1358): open, ready and FIX move it as for any base
-  // (TRACKING: Building on a draft, In Review on a ready `closes`, back to Building on a FIX), because the lead's fit word
-  // is given only in In Review. The merge is what is held: the issue moves On the Train when the Project joins a train.
-  // An unsure and a part were handled above, so they climb or move as they do for any base.
-  if (isProjectBase(pr.base)) {
-    return { move: null, ladder: null, check: { ...check, summary: `${check.summary}; base ${pr.base} is a Project's branch` },
-      note: `${label(pr)} merged into ${pr.base}, a Project's branch: ${key} holds its state. It moves when the Project is joined to a train.` };
-  }
   if (DONE_STATES.has(issue.state)) {
     // a done state is never moved back (STAR-203): a hotfix's train copy merging after its tag lands here, and there is nothing to set by hand
     return { move: null, ladder: null, check, note: `${label(pr)} merged into ${pr.base} and closes ${key}, but ${key} is already ${issue.state}; the handler never moves a done state back, so it stays (a train copy of a hotfix lands here).` };
   }
   if (!LANE_STATES.has(issue.state)) {
     return { move: null, ladder: null, check, note: `${label(pr)} merged and closes ${key}, but ${key} is in ${issue.state}, not Building or In Review, so the merge moved nothing; set it by hand.` };
+  }
+  // a merge into a Project's branch holds the issue where it is (POS-1358): open, ready and FIX move it as for any base
+  // (TRACKING: Building on a draft, In Review on a ready `closes`, back to Building on a FIX), because the lead's fit word
+  // is given only in In Review. The merge is what is held: the issue moves On the Train when the Project joins a train.
+  // This sits after the unsure, part, done-state and lane-state branches, so it speaks only for an issue in Building or In
+  // Review (the states a join will move); any other state gets the ordinary note, because the join won't move it.
+  if (isProjectBase(pr.base)) {
+    return { move: null, ladder: null, check: { ...check, summary: `${check.summary}; base ${pr.base} is a Project's branch` },
+      note: `${label(pr)} merged into ${pr.base}, a Project's branch: ${key} holds its state. It moves when the Project is joined to a train.` };
   }
   // the town's hotfix (a `closes` PR into main from a branch that isn't the train) is live on merge: Hotfixed now (STAR-203)
   // and the state follows what merged (ruled 2026-11-18): code is Hotfixed, a docs-only PR is Shipped (TRACKING: a

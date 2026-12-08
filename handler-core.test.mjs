@@ -191,7 +191,7 @@ test('routes: only the ruled ones', () => {
   assert.deepEqual(routeOf('postmark-town/postmark-office', 'main'), { to: null, why: 'hotfix' });
 });
 
-// ── POS-1358: a Project's branch (POS-1358, "Assumed, not ruled", line 4, 8 December 2026: Wright's assumption, on Darko's word that day to assume the rulings and report after) ──
+// ── POS-1358: a Project's branch (POS-1358, "Assumed, not ruled", lines 2–4, 8 December 2026: Wright's assumption, on Darko's word that day to assume the rulings and report after) ──
 // One branch per Project, `project/<slug>`; a build PR into it holds its issue's state; the Project joins a train by a merge
 // commit (`project/<slug>` into `train/<week>`), and then each issue in its range moves to On the Train.
 const PROJECT = 'project/hodos-table';
@@ -225,6 +225,25 @@ test('POS-1358: a merge into a Project\'s branch holds the issue, with one note;
     notes.add(r.note);
   }
   assert.equal(notes.size, 1, 'one note per merged PR whatever the state or the done line (review-handler #7)');
+});
+test('POS-1358: the hold note is given only where the join will move the issue (Building, In Review); any other state gets the ordinary merge note', () => {
+  const HOLD = /a Project's branch: WLD-51 holds its state\. It moves when the Project is joined to a train\./;
+  // a done state: the ordinary never-moved-back note, as into a train, and no promise that a join will move it
+  for (const state of ['Done', 'Shipped', 'Hotfixed']) {
+    const r = run('closed', { base: PROJECT, merged: true }, issue(state));
+    assert.equal(r.move, null, state);
+    assert.match(r.note, new RegExp(`already ${state}; the handler never moves a done state back`), `${state}: the done-state note`);
+    assert.doesNotMatch(r.note, HOLD, `${state}: no hold note, the join won't move it`);
+  }
+  // a state a lane doesn't work in: the ordinary "moved nothing; set it by hand" note, never the hold note
+  for (const state of ['Backlog', 'Ready', 'Queued', 'On the Train']) {
+    const r = run('closed', { base: PROJECT, merged: true }, issue(state));
+    assert.equal(r.move, null, state);
+    assert.match(r.note, new RegExp(`is in ${state}, not Building or In Review, so the merge moved nothing; set it by hand`), `${state}: the lane-state note`);
+    assert.doesNotMatch(r.note, HOLD, `${state}: no hold note, the join won't move it`);
+  }
+  // control: the states the join does move still get the hold note (so the loops above are not passing on a dead path)
+  for (const state of ['Building', 'In Review']) assert.match(run('closed', { base: PROJECT, merged: true }, issue(state)).note, HOLD, `${state}: the hold note`);
 });
 test('POS-1358: a merge into a Project\'s branch that is not a finish behaves as for any base: a part goes to Building, an unsure climbs the ladder', () => {
   const part = run('closed', { base: PROJECT, merged: true, body: 'part 1 of 2 · WLD-51' }, issue('In Review'));
