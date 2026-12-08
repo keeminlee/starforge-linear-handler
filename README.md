@@ -77,6 +77,17 @@ which is the PR author's to fix and never an alarm.
   its tag. A town train copy meets an already-Hotfixed issue and leaves it.
 - **A takes-main PR carries no issue.** A head branch `take-main/*`, or a title `train/<week> takes main at <sha>`,
   passes the check with a note, and nothing moves.
+- **A Project's branch (POS-1358).** One branch per Project, `project/<slug>`, the same name in every repo.
+  - **A PR into `project/*` holds its issue's state** on open, ready and merge (a draft doesn't open it to Building): no move,
+    and one note, "merged into the Project's branch; it moves when the Project is joined to a train". The done line is checked
+    as for any PR, and the red-zone, mismatch and not-ours rules still apply.
+  - **A join is `project/*` into a `train/*`** (a merge commit, never a squash). Like a takes-main PR it carries no issue: the
+    check passes with a note. When it merges (by one of ours), the handler reads the PRs merged into that Project branch since
+    it forked (the commits between the train's tip before the merge, the merge commit's first parent, and the Project's head:
+    the same reader the release tag uses), and each one's issue, by a `closes` or last-part done line, moves to On the Train,
+    forward only, with one note naming the join. An `unsure` gets a note and no move. A done state, the red zone and a state
+    at or past On the Train are left alone, so a re-run is quiet. A range that is ship-sized (250 commits, 100 PRs) or has no
+    merge commit is read by a hand.
 - **A done state is never moved back** (Hotfixed, Shipped, Done; STAR-203). A hotfix's train copy merging after the tag
   leaves the issue where it is, with one note saying so.
 - **An HTML comment is never a done line:** only a visible line counts.

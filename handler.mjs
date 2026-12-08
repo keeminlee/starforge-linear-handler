@@ -13,7 +13,7 @@
 // "linear" step fails, which is what the sentinel's probe reads; review-handler #3).
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { decide, decideTag, hasReleaseTags, issueKeyOf, pathsOf, previousTag, prNumbersOf, rungOf, tagIntents, tagOf, takesMain } from './handler-core.mjs';
+import { decide, decideJoin, decideTag, hasReleaseTags, isJoin, issueKeyOf, joinIntents, pathsOf, previousTag, prNumbersOf, rungOf, tagIntents, tagOf, takesMain } from './handler-core.mjs';
 
 const CONFIG = JSON.parse(readFileSync(new URL('./handler-config.json', import.meta.url), 'utf8'));
 
@@ -26,6 +26,7 @@ export function prOf(ev) {
   return {
     repo, number: p.number, base: p.base?.ref, headRef: p.head?.ref, draft: !!p.draft, merged: !!p.merged,
     title: p.title ?? '', body: p.body ?? '', author: ours ? p.user?.login : null, mergedBy: p.merged_by?.login ?? null,
+    mergeSha: p.merge_commit_sha ?? null, headSha: p.head?.sha ?? null,
   };
 }
 
@@ -45,12 +46,14 @@ export async function handle(ev, deps, { dry = false, log = () => {} } = {}) {
   const pr = prOf(ev);
   const event = ev.action;
   if (needsFiles(event, pr)) pr.files = deps.files ? await deps.files(pr.repo, pr.number).catch(() => null) : null;
-  const key = rungOf(pr.author) && !takesMain(pr) ? issueKeyOf(pr) : null;
+  const key = rungOf(pr.author) && !takesMain(pr) && !isJoin(pr) ? issueKeyOf(pr) : null;
   let linear = null;
   const client = async () => (linear ??= typeof deps.linear === 'function' ? await deps.linear() : deps.linear);
   const issue = key ? await (await client()).issue(key) : null;
   const r = decide({ event, pr, issue });
   const did = [];
+  const failed = [];
+  if (event === 'closed' && pr.merged && isJoin(pr) && rungOf(pr.author) && rungOf(pr.mergedBy)) await joinMoves(pr, deps, client, { dry, did, failed, log });
   if (issue && r.move) {
     const stateId = await (await client()).stateId(issue.teamId, r.move);
     if (!stateId) throw new Error(`team of ${issue.key} has no state "${r.move}"`);
@@ -69,6 +72,7 @@ export async function handle(ev, deps, { dry = false, log = () => {} } = {}) {
     else { if (!dry) await (await client()).setDelegate(issue.id, to); did.push(`${issue.key}: delegated to ${r.ladder}`); }
   }
   for (const d of did) log(`${dry ? 'would: ' : ''}${d}`);
+  if (failed.length) throw new Error(failed.join('; '));
   return { ...r, did };
 }
 
@@ -83,9 +87,16 @@ export async function tagPrsWith(api, repo, tag, { maxCommits = 250, maxPrs = 10
   const prev = previousTag(tag, names);
   if (!prev) return { prs: [], why: `no previous release tag before ${tag}, so there is no range to read` };
   const cmp = await api(`/repos/${repo}/compare/${encodeURIComponent(prev)}...${encodeURIComponent(tag)}`);
-  if (cmp.ahead_by > cmp.commits.length || cmp.commits.length >= maxCommits) return { prs: [], why: `${prev}...${tag} is ${cmp.ahead_by} commits, too many to read as a hotfix; a hand reads it` };
+  const r = await prsOfRange(api, repo, cmp, { range: `${prev}...${tag}`, as: 'a hotfix', maxCommits, maxPrs });
+  return r.why ? r : { ...r, prev };
+}
+
+/** The PRs a compare's commits name (GitHub's compare answer: { ahead_by, commits }), each read whole: the reader a release tag's
+ *  range and a Project's join range share. { prs, skipped } or { prs: [], why } when the range is too big to read here. */
+export async function prsOfRange(api, repo, cmp, { range, as, maxCommits = 250, maxPrs = 100 }) {
+  if (cmp.ahead_by > cmp.commits.length || cmp.commits.length >= maxCommits) return { prs: [], why: `${range} is ${cmp.ahead_by} commits, too many to read as ${as}; a hand reads it` };
   const numbers = prNumbersOf(cmp.commits);
-  if (numbers.length > maxPrs) return { prs: [], why: `${prev}...${tag} names ${numbers.length} PRs, too many to read as a hotfix; a hand reads it` };
+  if (numbers.length > maxPrs) return { prs: [], why: `${range} names ${numbers.length} PRs, too many to read as ${as}; a hand reads it` };
   const prs = [], skipped = [];
   for (const n of numbers) {
     let p;
@@ -94,7 +105,44 @@ export async function tagPrsWith(api, repo, tag, { maxCommits = 250, maxPrs = 10
     catch (e) { if (e.status === 404) { skipped.push(`#${n} is named in a commit subject but is not a PR of ${repo} (404); skipped`); continue; } throw e; }
     prs.push(prOf({ action: 'closed', repository: { full_name: repo }, pull_request: p }));
   }
-  return { prs, prev, skipped };
+  return { prs, skipped };
+}
+
+/** The PRs a merged join carries (`project/<slug>` into `train/<week>`): the commits the Project's head has that the train
+ *  did not have before the merge, which are the PRs merged into the Project's branch since it forked. The train's tip before the
+ *  merge is the merge commit's first parent (a merge commit or a squash alike), so the range stays the same after the merge. */
+export async function joinPrsWith(api, pr, opts = {}) {
+  if (!pr.mergeSha || !pr.headSha) return { prs: [], why: `${pr.headRef} into ${pr.base} has no merge commit or head sha in the event, so there is no range to read` };
+  const merge = await api(`/repos/${pr.repo}/git/commits/${pr.mergeSha}`);
+  const before = merge?.parents?.[0]?.sha;
+  if (!before) return { prs: [], why: `the merge commit of ${pr.headRef} into ${pr.base} has no parent, so there is no range to read` };
+  const cmp = await api(`/repos/${pr.repo}/compare/${before}...${pr.headSha}`);
+  return prsOfRange(api, pr.repo, cmp, { range: `${pr.base}...${pr.headRef}`, as: 'a join', ...opts });
+}
+
+/** A merged join: each issue its range's PRs closed goes On the Train, with a note naming the join (POS-1358). Appends to did and
+ *  failed; one failure (a team without the state) doesn't stop the others. */
+async function joinMoves(pr, deps, client, { dry, did, failed, log }) {
+  if (!deps.joinPrs) { did.push(`${pr.headRef} joined ${pr.base}, but no range reader was given; a hand moves the issues`); return; }
+  const { prs, why, skipped = [] } = await deps.joinPrs(pr);
+  for (const s of skipped) log(s);
+  if (why) { did.push(why); return; }
+  for (const { key, pr: built, kind } of joinIntents({ join: pr, prs })) {
+    try {
+      const issue = await (await client()).issue(key);
+      const r = decideJoin({ join: pr, pr: built, issue, kind });
+      if (issue && r.move) {
+        const stateId = await (await client()).stateId(issue.teamId, r.move);
+        if (!stateId) throw new Error(`team of ${issue.key} has no state "${r.move}"`);
+        if (!dry) await (await client()).setState(issue.id, stateId);
+        did.push(`${issue.key}: ${issue.state} → ${r.move}`);
+      }
+      if (issue && r.note) {
+        if ((issue.handlerNotes ?? []).includes(r.note)) did.push(`${issue.key}: note already there`);
+        else { if (!dry) await (await client()).comment(issue.id, r.note); did.push(`${issue.key}: note "${r.note}"`); }
+      }
+    } catch (e) { failed.push(`${key}: ${e.message}`); }
+  }
 }
 
 /**
@@ -211,7 +259,7 @@ if (isMain) {
     try {
       const linear = dry && !process.env.LINEAR_APP ? () => stubFromNothing() : () => linearClient(process.env);
       r = tagOf(ev) ? await handleTag(ev, { linear, tagPrs: (repo, tag) => tagPrsWith(githubApi, repo, tag) }, { dry, log })
-        : await handle(ev, { linear, files: prFiles }, { dry, log });
+        : await handle(ev, { linear, files: prFiles, joinPrs: (pr) => joinPrsWith(githubApi, pr) }, { dry, log });
     } catch (e) {
       console.error(`handler: ${e.message}`);
       summary([`**the handler failed to act** (${dry ? 'dry' : 'live'}): ${e.message}`, ...lines.map((l) => `- ${l}`)]);

@@ -136,9 +136,20 @@ export const TOWN_LAW_FILES = new Set(['TOWN-RULES.md', 'STAMPS.md', 'MAIL.md', 
 export const townCodePath = (f) => /^tools\//.test(String(f)) || /\.(?:mjs|js)$/.test(String(f)) || TOWN_LAW_FILES.has(String(f)) || /^CONTRIBUTING[^/]*\.md$/.test(String(f));
 const isMainBase = (base) => base === 'main' || base === 'master';
 
+// A Project's branch (POS-1358, Darko 2026-12-08: "Just assume the rulings, build them"): one branch per Project,
+// `project/<slug>`, the same name in every repo. A build PR into it merges the work into the Project, and the Project
+// joins a train by a merge commit, `project/<slug>` into `train/<week>` (never a squash). Joining a train is
+// Integrating's: until then the issues hold their state.
+/** A PR whose base is a Project's branch: its issue holds its state; it moves when the Project joins a train. */
+export const isProjectBase = (base) => /^project\/\S+$/.test(String(base ?? ''));
+/** A join: a Project's branch into a train. Like a takes-main PR it carries no issue by design; on merge, the issues of the
+ *  PRs in the Project's range move to On the Train (joinIntents, decideJoin). */
+export const isJoin = (pr) => /^project\/\S+$/.test(String(pr.headRef ?? '')) && /^train\//.test(String(pr.base ?? ''));
+
 export function decide({ event, pr, issue }) {
   const none = (check = { ok: true, summary: 'nothing for Linear' }) => ({ move: null, note: null, ladder: null, check });
   if (takesMain(pr)) return none({ ok: true, summary: 'a takes-main PR (a train takes main) carries no issue by design; Linear untouched' });
+  if (isJoin(pr)) return none({ ok: true, summary: `a Project joining a train (${pr.headRef} into ${pr.base}) carries no issue by design; its PRs' issues move when it merges` });
   const d = doneLine(pr.body);
   const bk = branchKey(pr.headRef);
   // the done line and the branch must name the same issue (house rule 7 names the branch with it; review-handler #2)
@@ -175,6 +186,14 @@ export function decide({ event, pr, issue }) {
   }
   if (mismatch) {
     return { move: null, ladder: null, check, note: `${label(pr)}: ${mismatch}, so nothing moved; fix one of them.` };
+  }
+
+  // a PR into a Project's branch holds its issue's state, whatever the event (POS-1358): one note, in words that never
+  // depend on the event (review-handler #7); the move comes when the Project is joined to a train
+  if (isProjectBase(pr.base)) {
+    if (event === 'converted_to_draft') return { move: null, note: null, ladder: null, check };
+    return { move: null, ladder: null, check: { ...check, summary: `${check.summary}; base ${pr.base} is a Project's branch` },
+      note: `${label(pr)} is into ${pr.base}, a Project's branch: ${key} holds its state. Merged into the Project's branch, it moves when the Project is joined to a train.` };
   }
 
   // the lead's FIX (canon rule 7): its worker turns the PR back to draft, and the issue goes back to Building; the one
@@ -287,10 +306,14 @@ export function prNumbersOf(commits) {
  * line is never guessed. One intent per issue: { key, pr, kind } (kind 'closes', or 'unsure': a note only).
  */
 export function tagIntents({ prs }) {
+  return intentsOf(prs.filter((pr) => pr.merged && isMainBase(pr.base) && hasReleaseTags(pr.repo) && !/^train\//.test(String(pr.headRef)) && !takesMain(pr)));
+}
+
+/** One intent per issue from merged PRs already filtered to the ones that count: only ours (author and merger), with a
+ *  `closes`, `unsure` or last-part done line that agrees with the branch. A missing done line is never guessed. */
+function intentsOf(prs) {
   const seen = new Map();
   for (const pr of prs) {
-    if (!pr.merged || !isMainBase(pr.base) || !hasReleaseTags(pr.repo)) continue;
-    if (/^train\//.test(String(pr.headRef)) || takesMain(pr)) continue;
     if (!rungOf(pr.author) || !rungOf(pr.mergedBy)) continue;
     const d = doneLine(pr.body);
     if (d.error || (d.kind === 'part' && d.n !== d.m)) continue;
@@ -302,6 +325,30 @@ export function tagIntents({ prs }) {
     if (!had || (had.kind === 'unsure' && kind === 'closes')) seen.set(d.key, { key: d.key, pr, kind });
   }
   return [...seen.values()];
+}
+
+// ── A Project joined to a train (POS-1358) ──
+// The join PR (`project/<slug>` into `train/<week>`) merges: the PRs merged into the Project's branch since it forked are
+// its range (read by the same reader the tag uses, handler.mjs prsOfCommits), and each one's issue goes On the Train.
+
+/** The issues a join's range names: PRs merged into exactly the join's head branch, by one of ours, with a done line that
+ *  finishes the issue. One intent per issue: { key, pr, kind } (kind 'closes', or 'unsure': a note only). */
+export function joinIntents({ join, prs }) {
+  return intentsOf(prs.filter((pr) => pr.merged && pr.base === join.headRef && !takesMain(pr) && !isJoin(pr)));
+}
+
+/** What a merged join does to one issue its range's PR named: { move, note }. Never out of a done state, never out of the
+ *  red zone, and never twice: an issue already On the Train (or past it) is left quiet. */
+export function decideJoin({ join, pr, issue, kind = 'closes' }) {
+  if (!issue) return { move: null, note: null };
+  const key = issue.key, s = issue.state;
+  if (DONE_STATES.has(s) || s === 'Canceled' || s === 'Duplicate') return { move: null, note: null };
+  if (Object.hasOwn(RANK, s) && RANK[s] >= RANK['On the Train']) return { move: null, note: null };
+  const what = `${label(join)} joined ${join.headRef} to ${join.base}, and contains ${label(pr)}`;
+  if (kind === 'unsure') return { move: null, note: `${what}, an unsure for ${key} (it did not say it finishes it): ${key} stays in ${s}.` };
+  if (RED_ZONE.has(s)) return { move: null, note: `${what}, which closes ${key}, but ${key} stays in ${s} (red zone: only a hand moves it out). On the Train is what it should read.` };
+  if (forward(s, 'On the Train')) return { move: 'On the Train', note: `${what}, which closes ${key}: ${key} is On the Train.` };
+  return { move: null, note: `${what}, which closes ${key}, but ${key} is in ${s}, so nothing moved; set it by hand.` };
 }
 
 // the states a hotfix waits in until its tag; anything else is a hand's (a note says so)

@@ -2,7 +2,7 @@
 // Run: node --test handler-core.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decide, doneLine, branchKey, pathsOf, routeOf, rungOf, DONE_STATES, previousTag, prNumbersOf, tagIntents, decideTag, hasReleaseTags, tagOf, townCodePath } from './handler-core.mjs';
+import { decide, doneLine, branchKey, pathsOf, routeOf, rungOf, DONE_STATES, previousTag, prNumbersOf, tagIntents, decideTag, hasReleaseTags, tagOf, townCodePath, isProjectBase, isJoin, joinIntents, decideJoin } from './handler-core.mjs';
 
 const pr = (o = {}) => ({ repo: 'postmark-town/postmark-office', number: 51, base: 'train/2026-w43', draft: false, merged: false, author: 'bevel-starforge[bot]', mergedBy: 'wright-starforge', files: null, headRef: 'wld-51-fix', title: 'A fix', body: 'Fixes the thing.\n\ncloses WLD-51\n', ...o });
 const issue = (state, key = 'WLD-51') => ({ key, state });
@@ -190,6 +190,103 @@ test('routes: only the ruled ones', () => {
   assert.deepEqual(routeOf('postmark-town/postmark-office', 'wld-51-fix'), { to: null, why: 'unrouted' });
   assert.deepEqual(routeOf('postmark-town/postmark-office', 'main'), { to: null, why: 'hotfix' });
 });
+
+// ── POS-1358: a Project's branch (Darko, 2026-12-08: "Just assume the rulings, build them") ──
+// One branch per Project, `project/<slug>`; a build PR into it holds its issue's state; the Project joins a train by a merge
+// commit (`project/<slug>` into `train/<week>`), and then each issue in its range moves to On the Train.
+const PROJECT = 'project/hodos-table';
+test('POS-1358: a base is a Project\'s branch only as project/<slug>', () => {
+  for (const b of [PROJECT, 'project/x']) assert.equal(isProjectBase(b), true, b);
+  for (const b of ['project/', 'project', 'projects/x', 'train/2026-w50', 'main', 'wld-51-project/x', undefined, null]) assert.equal(isProjectBase(b), false, String(b));
+  assert.equal(isJoin({ headRef: PROJECT, base: 'train/2026-w50' }), true);
+  for (const o of [{ headRef: PROJECT, base: 'main' }, { headRef: PROJECT, base: PROJECT }, { headRef: 'wld-51-fix', base: 'train/2026-w50' }, { headRef: 'project/', base: 'train/2026-w50' }]) assert.equal(isJoin(o), false, JSON.stringify(o));
+});
+test('POS-1358: a PR into a Project\'s branch holds the issue on open, ready and merge, with one note; the check passes', () => {
+  const cases = [
+    ['opened', { draft: true }, 'Queued'], ['opened', {}, 'Building'], ['ready_for_review', {}, 'Building'],
+    ['ready_for_review', {}, 'Queued'], ['closed', { merged: true }, 'Building'], ['closed', { merged: true }, 'In Review'],
+    ['closed', { merged: true, body: 'part 1 of 2 · WLD-51' }, 'In Review'], ['closed', { merged: true, body: 'unsure · WLD-51' }, 'In Review'],
+  ];
+  const notes = new Set();
+  for (const [event, o, state] of cases) {
+    const r = run(event, { base: PROJECT, ...o }, issue(state));
+    const where = `${event} ${JSON.stringify(o)} from ${state}`;
+    assert.equal(r.move, null, where); assert.equal(r.ladder, null, `${where}: an unsure climbs at the join, not here`);
+    assert.match(r.note, /postmark-office#51 is into project\/hodos-table, a Project's branch/, where);
+    assert.match(r.note, /Merged into the Project's branch, it moves when the Project is joined to a train\./, where);
+    assert.equal(r.check.ok, true, where); assert.match(r.check.summary, /a Project's branch/, where);
+    notes.add(r.note);
+  }
+  assert.equal(notes.size, 1, 'one note per PR whatever the event or the done line (review-handler #7)');
+});
+test('POS-1358: turning a Project PR back to draft moves nothing either, and posts no note', () => {
+  const r = run('converted_to_draft', { base: PROJECT, draft: true }, issue('In Review'));
+  assert.equal(r.move, null); assert.equal(r.note, null);
+});
+test('POS-1358 control: the same PRs into train/* or main behave as before (Building, In Review, On the Train, the hotfix note)', () => {
+  assert.equal(run('opened', { draft: true }, issue('Queued')).move, 'Building');
+  assert.equal(run('ready_for_review', {}, issue('Building')).move, 'In Review');
+  assert.equal(run('closed', { merged: true }, issue('In Review')).move, 'On the Train');
+  assert.equal(run('converted_to_draft', { draft: true }, issue('In Review')).move, 'Building');
+  assert.match(run('closed', { merged: true, base: 'main' }, issue('In Review')).note, /as a hotfix/);
+  assert.equal(run('opened', { base: 'train/2026-w50' }, issue('Building')).note, null);
+});
+test('POS-1358: a Project PR keeps every guard that is not a move: the red zone note, a mismatched branch, a stranger, a missing done line', () => {
+  assert.match(run('closed', { merged: true, base: PROJECT }, issue("Darko's Call")).note, /stays in Darko's Call/);
+  assert.match(run('closed', { merged: true, base: PROJECT, headRef: 'wld-9-other' }, issue('In Review')).note, /names WLD-51 but the branch names WLD-9/);
+  const stranger = run('closed', { merged: true, base: PROJECT, author: 'foundoutanyway' }, issue('In Review'));
+  assert.equal(stranger.note, null); assert.equal(stranger.move, null);
+  assert.equal(run('ready_for_review', { base: PROJECT, body: 'no line here' }, issue('Building')).check.ok, false);
+  assert.equal(run('closed', { merged: true, base: PROJECT, mergedBy: 'someone-else' }, issue('In Review')).note, null);
+});
+test('POS-1358: the unrouted note stays what it was for a base nobody ruled (routeOf is untouched)', () => {
+  assert.deepEqual(routeOf('postmark-town/postmark-office', PROJECT), { to: null, why: 'unrouted' });
+  assert.match(run('closed', { merged: true, base: 'some-other-branch' }, issue('In Review')).note, /no route is ruled for that repo and base/);
+});
+test('POS-1358: a join (project/* into train/*) is like a takes-main PR: the check passes with a note, it names no issue, nothing moves', () => {
+  for (const [event, o] of [['opened', {}], ['ready_for_review', {}], ['closed', { merged: true }], ['opened', { body: '' }], ['closed', { merged: true, body: 'closes WLD-51' }]]) {
+    const r = run(event, { headRef: PROJECT, base: 'train/2026-w50', ...o }, issue('In Review'));
+    assert.equal(r.move, null); assert.equal(r.note, null); assert.equal(r.ladder, null);
+    assert.equal(r.check.ok, true); assert.match(r.check.summary, /a Project joining a train \(project\/hodos-table into train\/2026-w50\)/);
+  }
+});
+test('POS-1358 control: a Project\'s branch into main is not a join (it is the hotfix route it always was), and a join\'s head is checked exactly', () => {
+  const r = run('closed', { merged: true, headRef: PROJECT, base: 'main', body: 'closes WLD-51' }, issue('In Review'));
+  assert.match(r.note, /as a hotfix/);
+  assert.equal(run('closed', { merged: true, headRef: 'projects/x', base: 'train/2026-w50', body: 'closes WLD-51' }, issue('In Review')).move, 'On the Train');
+});
+
+const built = (n, o = {}) => pr({ number: n, base: PROJECT, merged: true, headRef: `wld-${n}-build`, body: `closes WLD-${n}\n`, ...o });
+const join = pr({ number: 90, headRef: PROJECT, base: 'train/2026-w50', merged: true, body: '' });
+test('POS-1358: a join\'s intents are the PRs merged into exactly its Project branch, by ours, that finish an issue', () => {
+  const prs = [
+    built(1), built(2, { body: 'part 1 of 2 · WLD-2' }), built(3, { body: 'part 2 of 2 · WLD-3' }), built(4, { body: 'unsure · WLD-4' }),
+    built(5, { merged: false }), built(6, { base: 'main' }), built(7, { base: 'project/other' }), built(8, { base: 'train/2026-w50' }),
+    built(9, { author: 'foundoutanyway' }), built(10, { mergedBy: 'someone-else' }), built(11, { body: 'no line' }), built(12, { headRef: 'wld-99-other' }),
+    built(13, { headRef: 'take-main/2026-w50', body: '' }), built(14, { base: PROJECT, title: 'train/2026-w50 takes main at abc', body: 'closes WLD-14' }),
+  ];
+  assert.deepEqual(joinIntents({ join, prs }).map((i) => [i.key, i.kind]), [['WLD-1', 'closes'], ['WLD-3', 'closes'], ['WLD-4', 'unsure']]);
+  assert.deepEqual(joinIntents({ join, prs: [built(1), built(1, { number: 2, body: 'unsure · WLD-1', headRef: 'wld-1-x' })] }).map((i) => [i.key, i.kind, i.pr.number]), [['WLD-1', 'closes', 1]]);
+});
+test('POS-1358: a merged join moves each issue to On the Train with a note naming the join, only forward', () => {
+  const at = (state, kind) => decideJoin({ join, pr: built(1), issue: issue(state, 'WLD-1'), kind });
+  for (const s of ['Queued', 'Building', 'In Review']) {
+    const r = at(s);
+    assert.equal(r.move, 'On the Train', s); assert.match(r.note, /postmark-office#90 joined project\/hodos-table to train\/2026-w50, and contains postmark-office#1, which closes WLD-1: WLD-1 is On the Train\./, s);
+  }
+});
+test('POS-1358: a merged join never moves an issue out of a done state, the red zone or a state past On the Train, and is quiet on a re-run', () => {
+  for (const s of ['On the Train', 'Awaiting Settlement', 'Hotfixed', 'Shipped', 'Done', 'Canceled', 'Duplicate']) assert.deepEqual(decideJoin({ join, pr: built(1), issue: issue(s, 'WLD-1') }), { move: null, note: null }, s);
+  for (const s of RED) { const r = decideJoin({ join, pr: built(1), issue: issue(s, 'WLD-1') }); assert.equal(r.move, null, s); assert.match(r.note, new RegExp(`stays in ${s}`), s); }
+  const odd = decideJoin({ join, pr: built(1), issue: issue('Backlog’s', 'WLD-1') });
+  assert.equal(odd.move, null); assert.match(odd.note, /set it by hand/);
+  assert.deepEqual(decideJoin({ join, pr: built(1), issue: null }), { move: null, note: null });
+});
+test('POS-1358: an unsure in a join\'s range is a note and no move', () => {
+  const r = decideJoin({ join, pr: built(4, { body: 'unsure · WLD-4' }), issue: issue('In Review', 'WLD-4'), kind: 'unsure' });
+  assert.equal(r.move, null); assert.match(r.note, /an unsure for WLD-4 .* stays in In Review/);
+});
+const RED = ['Gated', 'Needs a Sitting', "Darko's Call"];
 
 // ── the ladder's first rung, by author ──
 test('rungs: a pod App is its lead; Wright for in-session and Keemin; a meep app or resident is nobody', () => {
