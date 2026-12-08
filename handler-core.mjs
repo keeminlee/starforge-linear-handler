@@ -136,7 +136,7 @@ export const TOWN_LAW_FILES = new Set(['TOWN-RULES.md', 'STAMPS.md', 'MAIL.md', 
 export const townCodePath = (f) => /^tools\//.test(String(f)) || /\.(?:mjs|js)$/.test(String(f)) || TOWN_LAW_FILES.has(String(f)) || /^CONTRIBUTING[^/]*\.md$/.test(String(f));
 const isMainBase = (base) => base === 'main' || base === 'master';
 
-// A Project's branch (POS-1358, Darko 2026-12-08: "Just assume the rulings, build them"): one branch per Project,
+// A Project's branch (POS-1358, "Assumed, not ruled", line 4, 8 December 2026: Wright's assumption, on Darko's word that day to assume the rulings and report after): one branch per Project,
 // `project/<slug>`, the same name in every repo. A build PR into it merges the work into the Project, and the Project
 // joins a train by a merge commit, `project/<slug>` into `train/<week>` (never a squash). Joining a train is
 // Integrating's: until then the issues hold their state.

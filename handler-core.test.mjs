@@ -191,7 +191,7 @@ test('routes: only the ruled ones', () => {
   assert.deepEqual(routeOf('postmark-town/postmark-office', 'main'), { to: null, why: 'hotfix' });
 });
 
-// ── POS-1358: a Project's branch (Darko, 2026-12-08: "Just assume the rulings, build them") ──
+// ── POS-1358: a Project's branch (POS-1358, "Assumed, not ruled", line 4, 8 December 2026: Wright's assumption, on Darko's word that day to assume the rulings and report after) ──
 // One branch per Project, `project/<slug>`; a build PR into it holds its issue's state; the Project joins a train by a merge
 // commit (`project/<slug>` into `train/<week>`), and then each issue in its range moves to On the Train.
 const PROJECT = 'project/hodos-table';
