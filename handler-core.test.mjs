@@ -185,7 +185,8 @@ test('B: merged without a done line → an unsure (never a guessed done)', () =>
 // ── routes ──
 test('routes: only the ruled ones', () => {
   assert.deepEqual(routeOf('postmark-town/postmark-office', 'train/2026-w43'), { to: 'On the Train' });
-  assert.deepEqual(routeOf('postmark-world', 'train/x'), { to: null, why: 'unrouted' });
+  assert.deepEqual(routeOf('postmark-world', 'train/x'), { to: 'On the Train' }); // the weekly World release (POS-1490/b)
+  assert.deepEqual(routeOf('postmark-town/postmark-world', 'main'), { to: 'Awaiting Settlement' });
   assert.deepEqual(routeOf('postmark-town/postmark-telemetry', 'train/x'), { to: null, why: 'unrouted' });
   assert.deepEqual(routeOf('postmark-town/postmark-office', 'wld-51-fix'), { to: null, why: 'unrouted' });
   assert.deepEqual(routeOf('postmark-town/postmark-office', 'main'), { to: null, why: 'hotfix' });
