@@ -83,6 +83,9 @@ export function routeOf(repo, base, files = null) {
   const name = String(repo).replace(/^postmark-town\//, '');
   const train = /^train\//.test(String(base)), main = base === 'main' || base === 'master';
   if (TRAIN_REPOS.has(name) && train) return { to: 'On the Train' };
+  // the weekly World release (POS-1490/b, Darko 2026-12-14: "A weekly World release"): a feature merged into a World
+  // train rides it, as the Office's does; World main stays the blessed settlement's road (Awaiting Settlement, below)
+  if (name === 'postmark-world' && train) return { to: 'On the Train' };
   if (name === 'postmark-site' && main) {
     if (!Array.isArray(files)) return { to: null, why: 'files-unread' };
     if (files.length && files.every((f) => SITE_LIVE_PATHS.some((p) => String(f).startsWith(p)))) return { to: 'Shipped' };
