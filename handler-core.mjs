@@ -4,8 +4,8 @@
 //
 //   decide({ event, pr, issue }) -> { move, note, ladder, check }   (pr.author is the PR's GitHub login)
 //     move    the state to set, or null
-//     note    one comment for the issue, or null (a red-zone refusal, a key mismatch, an unsure, a hotfix, or a
-//             merge that could not be routed); one per PR, never per event
+//     note    one comment for the issue, or null (a red-zone refusal, a key mismatch, an unsure, a hotfix, a merge
+//             into a Project's branch, or a merge that could not be routed); one per PR, never per event
 //     ladder  the rung an unsure goes to first (the lane's lead, or wright for an in-session lane), else null;
 //             the caller delegates the issue to it, and the house's doorbell rings the new holder (rule 6)
 //     check   { ok, summary } for the PR's own check run: a ready PR without a done line fails it
@@ -139,12 +139,16 @@ export const TOWN_LAW_FILES = new Set(['TOWN-RULES.md', 'STAMPS.md', 'MAIL.md', 
 export const townCodePath = (f) => /^tools\//.test(String(f)) || /\.(?:mjs|js)$/.test(String(f)) || TOWN_LAW_FILES.has(String(f)) || /^CONTRIBUTING[^/]*\.md$/.test(String(f));
 const isMainBase = (base) => base === 'main' || base === 'master';
 
-// A Project's branch (POS-1358, "Assumed, not ruled", lines 2–4, 8 December 2026: Wright's assumption, on Darko's word that day to assume the rulings and report after): one branch per Project,
-// `project/<slug>`, the same name in every repo. A build PR into it merges the work into the Project, and the Project
-// joins a train by a merge commit, `project/<slug>` into `train/<week>` (never a squash). Joining a train is
-// Integrating's: until then the issues hold their state.
-/** A PR whose base is a Project's branch. Open, ready and FIX move its issue as for any base; only the merge holds the
- *  issue (one note), and it moves On the Train when the Project joins a train. */
+// A Project's branch (POS-1358): one branch per Project, `project/<slug>`, the same name in every repo. A build PR into it
+// merges the work into the Project, and the Project joins a train by a merge commit, `project/<slug>` into `train/<week>`
+// (never a squash). A finishing merge into it moves the issue to Done (POS-1358's Rulings, Darko, 10 December 2026: "Done on
+// merge into project branch is fine yes"; CORE-335). Until CORE-335 the merge held the issue until the join (Wright's
+// assumption of 8 December, which that ruling replaced).
+/** What Done means on a Project's branch, in the note the merge posts. The same words as the rig's watcher
+ *  (starforge-rig windows/watcher/hops-pr.mjs PROJECT_DONE_WORDS), so the two never say different things on one merge. */
+export const PROJECT_DONE_WORDS = "Done means the piece is finished, not in force: a Project's work reaches a train only when the Project launches";
+/** A PR whose base is a Project's branch. Open, ready and FIX move its issue as for any base; a finishing merge moves it to
+ *  Done, with one note saying what Done means there. */
 export const isProjectBase = (base) => /^project\/\S+$/.test(String(base ?? ''));
 /** A join: a Project's branch into a train. Like a takes-main PR it carries no issue by design; on merge, the issues of the
  *  PRs in the Project's range move to On the Train (joinIntents, decideJoin). */
@@ -229,14 +233,14 @@ export function decide({ event, pr, issue }) {
   if (!LANE_STATES.has(issue.state)) {
     return { move: null, ladder: null, check, note: `${label(pr)} merged and closes ${key}, but ${key} is in ${issue.state}, not Building or In Review, so the merge moved nothing; set it by hand.` };
   }
-  // a merge into a Project's branch holds the issue where it is (POS-1358): open, ready and FIX move it as for any base
-  // (TRACKING: Building on a draft, In Review on a ready `closes`, back to Building on a FIX), because the lead's fit word
-  // is given only in In Review. The merge is what is held: the issue moves On the Train when the Project joins a train.
-  // This sits after the unsure, part, done-state and lane-state branches, so it speaks only for an issue in Building or In
-  // Review (the states a join will move); any other state gets the ordinary note, because the join won't move it.
+  // a finishing merge into a Project's branch moves the issue to Done (CORE-335; PROJECT_DONE_WORDS above). Open, ready and
+  // FIX move it as for any base (TRACKING: Building on a draft, In Review on a ready `closes`, back to Building on a FIX).
+  // This sits after the unsure, part, done-state and lane-state branches, so it moves only an issue in Building or In
+  // Review, as every route does (the rig's watcher takes the states before them); an unsure still climbs, an earlier part
+  // is Building again, and a done state is never moved back. The note names no state, so it is one note per PR.
   if (isProjectBase(pr.base)) {
-    return { move: null, ladder: null, check: { ...check, summary: `${check.summary}; base ${pr.base} is a Project's branch` },
-      note: `${label(pr)} merged into ${pr.base}, a Project's branch: ${key} holds its state. It moves when the Project is joined to a train.` };
+    return { move: forward(issue.state, 'Done') ? 'Done' : null, ladder: null, check: { ...check, summary: `${check.summary}; base ${pr.base} is a Project's branch` },
+      note: `${label(pr)} merged into ${pr.base}, a Project's branch, and closes ${key}: ${key} is Done. ${PROJECT_DONE_WORDS}.` };
   }
   // the town's hotfix (a `closes` PR into main from a branch that isn't the train) is live on merge: Hotfixed now (STAR-203)
   // and the state follows what merged (ruled 2026-11-18): code is Hotfixed, a docs-only PR is Shipped (TRACKING: a
