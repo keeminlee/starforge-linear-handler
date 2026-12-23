@@ -79,11 +79,13 @@ which is the PR author's to fix and never an alarm.
   passes the check with a note, and nothing moves.
 - **A Project's branch (POS-1358).** One branch per Project, `project/<slug>`, the same name in every repo.
   - **A PR into `project/*` moves its issue as for any base on open, ready and FIX** (a draft is Building, a ready `closes` is
-    In Review, a FIX is back to Building), because the lead's fit word is given only in In Review. **Only a merge into
-    `project/*` holds the issue:** no move, and one note, "merged into project/<slug>, a Project's branch: KEY holds its state.
-    It moves when the Project is joined to a train". That note is given only for an issue in Building or In Review, the states a
-    join moves; a done state or any other state (Backlog, Ready, Queued, On the Train) gets the ordinary merge note instead. A
-    part and an unsure merged into `project/*` move or climb as for any base. The done line is checked as for any PR, and the
+    In Review, a FIX is back to Building). **A finishing merge into `project/*` (`closes`, or the last part) moves the issue
+    to Done** (CORE-335; POS-1358's Rulings, Darko, 10 December 2026: "Done on merge into project branch is fine yes"), with
+    one note: "merged into project/<slug>, a Project's branch, and closes KEY: KEY is Done. Done means the piece is finished,
+    not in force: a Project's work reaches a train only when the Project launches." Those words are the rig watcher's own
+    (`hops-pr.mjs` `PROJECT_DONE_WORDS`). It moves only from Building or In Review, as every route does; a done state or any
+    other state (Backlog, Ready, Queued, On the Train) gets the ordinary merge note instead. An earlier part merged into
+    `project/*` is Building again, and an unsure climbs, as for any base. The done line is checked as for any PR, and the
     red-zone, mismatch and not-ours rules still apply.
   - **A join is `project/*` into a `train/*`** (a merge commit, never a squash). Like a takes-main PR it carries no issue: the
     check passes with a note. When it merges (by one of ours), the handler reads the PRs merged into that Project branch since

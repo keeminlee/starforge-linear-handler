@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { handle as handleWith, handleTag, prOf, tagPrsWith, joinPrsWith } from './handler.mjs';
 const handle = (ev, L, opts) => handleWith(ev, { linear: L, files: async () => ['tools/x.mjs'] }, opts);
 
-const STATES = ['Backlog', 'Ready', 'Queued', 'Building', 'In Review', 'On the Train', 'Awaiting Settlement', 'Hotfixed', 'Shipped', 'Gated', 'Needs a Sitting', "Darko's Call"];
+const STATES = ['Backlog', 'Ready', 'Queued', 'Building', 'In Review', 'On the Train', 'Awaiting Settlement', 'Hotfixed', 'Shipped', 'Done', 'Gated', 'Needs a Sitting', "Darko's Call"];
 
 function stubLinear(issues) {
   const calls = [];
@@ -276,7 +276,8 @@ function joinApi(over = {}) {
 }
 const joinDeps = (L, api = joinApi()) => ({ linear: L, joinPrs: (pr) => joinPrsWith(api, pr) });
 
-test('POS-1358: a PR into a Project\'s branch moves its issue on a draft, holds it at the merge with one note, never twice', async () => {
+// CORE-335: until 23 December 2026 this asserted the merge wrote a note and no state ("WLD-51 holds its state").
+test('CORE-335: a PR into a Project\'s branch moves its issue on a draft, and to Done at the merge with one note, never twice; an unsure writes no state', async () => {
   const L = stubLinear({ 'WLD-51': { state: 'Queued' } });
   await handle(event('opened', { base: PROJECT, draft: true }), L);
   assert.deepEqual(L.calls, [['state', 'id-WLD-51', 's-Building']], 'a draft into a Project opens Building');
@@ -285,11 +286,16 @@ test('POS-1358: a PR into a Project\'s branch moves its issue on a draft, holds 
   assert.deepEqual(ready.calls, [['state', 'id-WLD-51', 's-In Review']], 'a ready closes into a Project is In Review');
   const merged = stubLinear({ 'WLD-51': { state: 'In Review' } });
   const r = await handle(event('closed', { base: PROJECT, merged: true }), merged);
-  assert.deepEqual(merged.calls.map((c) => c[0]), ['comment'], 'the merge writes a note and no state');
-  assert.match(merged.calls[0][2], /merged into project\/hodos-table, a Project's branch: WLD-51 holds its state/);
-  const again = stubLinear({ 'WLD-51': { state: 'In Review', handlerNotes: [r.note] } });
+  assert.deepEqual(merged.calls.map((c) => c.slice(0, 2).concat(c[0] === 'state' ? [c[2]] : [])), [['state', 'id-WLD-51', 's-Done'], ['comment', 'id-WLD-51']], 'the merge writes Done, then one note');
+  assert.match(merged.calls[1][2], /merged into project\/hodos-table, a Project's branch, and closes WLD-51: WLD-51 is Done\. Done means the piece is finished, not in force/);
+  assert.deepEqual(r.did[0], 'WLD-51: In Review → Done');
+  // a redelivered merge: the issue is Done now, so no state is written, and the note isn't posted twice
+  const again = stubLinear({ 'WLD-51': { state: 'Done', handlerNotes: [r.note] } });
   await handle(event('closed', { base: PROJECT, merged: true }), again);
-  assert.deepEqual(again.calls, []);
+  assert.deepEqual(again.calls.filter((c) => c[0] === 'state'), []);
+  const unsure = stubLinear({ 'WLD-51': { state: 'In Review' } });
+  await handle(event('closed', { base: PROJECT, merged: true, body: 'unsure · WLD-51' }), unsure);
+  assert.deepEqual(unsure.calls.map((c) => c[0]), ['comment', 'delegate'], 'an unsure into a Project asks: a note and the ladder, no state');
 });
 test('POS-1358 control: the same draft into a train still opens the issue to Building', async () => {
   const L = stubLinear({ 'WLD-51': { state: 'Queued' } });
