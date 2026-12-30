@@ -82,10 +82,10 @@ export function issueKeyOf(pr) {
   return d.error ? branchKey(pr.headRef) : d.key;
 }
 
-/** Whether a PR names an issue in its own voice: by its branch, or by a done line that is neither quoted (`>`) nor in a code
- *  block. Those two may repeat another PR's words, so a number missing from Linear there is nobody's mistake (POS-1417). */
+/** Whether a PR names an issue in its own voice: by its branch, or by a done line that is neither quoted (`>`) nor code (a
+ *  fenced block, four spaces, or alone in backticks). Those may repeat another PR's words, so a number missing from Linear there is nobody's mistake (POS-1417). */
 export const namesItself = (pr, key) => branchKey(pr.headRef) === key
-  || doneLine(String(pr.body ?? '').replace(/^ {0,3}(```+|~~~+)[\s\S]*?(?:^ {0,3}\1.*$|$(?![\s\S]))/gm, '').replace(/^\s*>.*$/gm, '')).key === key;
+  || doneLine(String(pr.body ?? '').replace(/^ {0,3}(```+|~~~+)[\s\S]*?(?:^ {0,3}\1.*$|$(?![\s\S]))/gm, '').replace(/^(?:\s*>| {4}|\t).*$|^\s*(?:[-*]\s+)?`[^`]+`\s*$/gm, '')).key === key;
 
 /**
  * Where a merge that finishes its issue goes, by repo, base and (for a site PR into main) its changed files:
@@ -171,6 +171,7 @@ export const isJoin = (pr) => /^project\/\S+$/.test(String(pr.headRef ?? '')) &&
 
 export function decide({ event, pr, issue }) {
   const none = (check = { ok: true, summary: 'nothing for Linear' }) => ({ move: null, note: null, ladder: null, check });
+  if (pr.abandoned || (event === 'closed' && !pr.merged)) return none({ ok: true, summary: 'closed unmerged: nothing for Linear' });
   if (takesMain(pr)) return none({ ok: true, summary: 'a takes-main PR (a train takes main) carries no issue by design; Linear untouched' });
   if (isJoin(pr)) return none({ ok: true, summary: `a Project joining a train (${pr.headRef} into ${pr.base}) carries no issue by design; its PRs' issues move when it merges` });
   const d = doneLine(pr.body);
@@ -191,10 +192,10 @@ export function decide({ event, pr, issue }) {
   if (!rungOf(pr.author)) return none({ ok: true, summary: 'not one of our authors; Linear untouched' });
   const named = issueKeyOf(pr);
   if (!named) return none(check);
-  // a number that isn't there fails the PR's check (POS-1417): until then the run ended green and moved nothing. Not on a PR closed
-  // unmerged, which has nothing to move, nor for a number it only quotes
+  // a number that isn't there fails the PR's check (POS-1417): until then the run ended green and moved nothing. Not for a number
+  // it only quotes
   if (!issue || !numbersOf(issue).includes(named)) {
-    const matters = !(event === 'closed' && !pr.merged) && namesItself(pr, named);
+    const matters = namesItself(pr, named);
     return none({ ok: check.ok && !matters, summary: `${check.summary}; ${named} not found on Linear${matters ? ', so nothing moves: put the right number in the done line (or the branch); if it is right, this repository\'s Linear key opens another workspace' : ''}` });
   }
   const key = issue.key; // the number it has now

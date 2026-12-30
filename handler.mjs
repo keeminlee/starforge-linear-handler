@@ -25,6 +25,7 @@ export function prOf(ev) {
   const ours = !!repo && p.head?.repo?.full_name === repo;
   return {
     repo, number: p.number, base: p.base?.ref, headRef: p.head?.ref, draft: !!p.draft, merged: !!p.merged,
+    abandoned: !p.merged && (p.state === 'closed' || ev.action === 'closed'), // closed unmerged, whatever this event is (an edit later, too)
     title: p.title ?? '', body: p.body ?? '', author: ours ? p.user?.login : null, mergedBy: p.merged_by?.login ?? null,
     mergeSha: p.merge_commit_sha ?? null, headSha: p.head?.sha ?? null,
   };
@@ -46,9 +47,9 @@ export async function handle(ev, deps, { dry = false, log = () => {} } = {}) {
   const pr = prOf(ev);
   const event = ev.action;
   if (needsFiles(event, pr)) pr.files = deps.files ? await deps.files(pr.repo, pr.number).catch(() => null) : null;
-  const key = rungOf(pr.author) && !takesMain(pr) && !isJoin(pr) ? issueKeyOf(pr) : null;
+  const key = rungOf(pr.author) && !pr.abandoned && !takesMain(pr) && !isJoin(pr) ? issueKeyOf(pr) : null;
   let linear = null;
-  const client = async () => (linear ??= typeof deps.linear === 'function' ? await deps.linear() : deps.linear);
+  const client = async () => (linear ??= Promise.resolve(typeof deps.linear === 'function' ? deps.linear() : deps.linear)); // the promise is kept: a connection that failed isn't tried again for the next issue
   const issue = key ? await (await client()).issue(key) : null;
   const r = decide({ event, pr, issue });
   if (issue) r.note = sayingOldNumber(r.note, key, issue);
@@ -166,7 +167,7 @@ export async function handleTag(ev, deps, { dry = false, log = () => {} } = {}) 
   if (why) { log(why); return { did: [], check: check(`${tag}: ${why}`) }; }
   const intents = tagIntents({ tag, prs });
   let linear = null;
-  const client = async () => (linear ??= typeof deps.linear === 'function' ? await deps.linear() : deps.linear);
+  const client = async () => (linear ??= Promise.resolve(typeof deps.linear === 'function' ? deps.linear() : deps.linear)); // the promise is kept: a connection that failed isn't tried again for the next issue
   const did = [], failed = [];
   for (const { key, pr, kind } of intents) {
     try {
@@ -194,7 +195,8 @@ export async function handleTag(ev, deps, { dry = false, log = () => {} } = {}) 
 // ── the real clients ──
 
 /** The pauses, in seconds, before Linear is asked again when it can't be reached (no answer, 429 or a 5xx): a minute's outage is
- *  waited out, a longer one fails the run. One run has these three and no more, so it stays inside the job's five minutes. */
+ *  waited out, a longer one fails the run. One run has these three and no more, however many issues it has, and once they are spent
+ *  every further question fails at once: at five minutes GitHub ends the job as "cancelled", which rings nobody. */
 export const PAUSES = [10, 20, 40];
 
 /** Linear, as the handler uses it. A key is needed in a dry run too: without one nothing can be looked up, and until POS-1417
@@ -203,12 +205,14 @@ export async function linearClient(env, { ask = fetch, sleep = (ms) => new Promi
   const [clientId, clientSecret] = String(env.LINEAR_APP ?? '').split(/\r?\n/).map((s) => s.trim());
   if (!clientId || !clientSecret) throw new Error("no Linear key (LINEAR_APP is empty: this repository's secret LINEAR_HANDLER_APP, two lines, client id then secret), so no issue was looked up");
   const pauses = [...PAUSES];
+  let gone = null; // the words of the outage, once the pauses are spent
   // `once`: never sent twice, for a write that a second sending would double
   const reach = async (url, init, once = false) => {
+    if (gone) throw new Error(gone);
     for (;;) {
       let r = null, why;
       try { r = await ask(url, { ...init, signal: AbortSignal.timeout(20_000) }); if (r.status !== 429 && r.status < 500) return r; why = `HTTP ${r.status}`; } catch (e) { why = e.message; }
-      if (once || !pauses.length) { if (r) return r; throw new Error(`Linear can't be reached (${why})`); }
+      if (once || !pauses.length) { const words = `Linear can't be reached (${why})`; if (!once) gone = words; if (r) return r; throw new Error(words); }
       const s = pauses.shift();
       log(`Linear can't be reached (${why}); asking again in ${s} s`);
       await sleep(s * 1000);

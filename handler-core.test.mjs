@@ -71,7 +71,7 @@ test('POS-1417: what must not fail for a number that is not on Linear', () => {
   quiet('closed', { merged: true, author: null });                                                       // a fork's (handler.mjs prOf gives it no author)
   quiet('closed', { merged: true, author: 'a-stranger' });
   quiet('opened', { draft: true, headRef: 'fix-x', body: 'This follows WLD-999999, and closes WLD-999998 in spirit.' }); // in prose
-  for (const body of ['> closes WLD-51', '```\ncloses WLD-51\n```', 'As #7 said:\n~~~\nunsure · WLD-51\n~~~\nand so on']) quiet('ready_for_review', { headRef: 'fix-x', body }); // quoted, or a code block
+  for (const body of ['> closes WLD-51', '```\ncloses WLD-51\n```', 'As #7 said:\n~~~\nunsure · WLD-51\n~~~\nand so on', '    closes WLD-51', '\tcloses WLD-51', '`closes WLD-51`', '- `closes WLD-51`']) quiet('ready_for_review', { headRef: 'fix-x', body }); // quoted, or a code block
   quiet('closed', { merged: true, headRef: 'take-main/y1-w31', body: 'closes WLD-51' });
   // STAR is Starforge's own workspace: no done line and no branch here, so it is never looked up. What a ready PR without a done line gets is as before
   quiet('opened', { draft: true, headRef: 'star-12-x', body: 'closes STAR-12' });

@@ -47,7 +47,8 @@ an alarm.
 **A run that names an issue and can't find it never ends green** (POS-1417): no key fails `linear`, a number Linear doesn't have
 fails `done line`. If the number is right, the repository's key opens another workspace. These stay as they were: an old number
 Linear follows (`UI-55`, now in POS); a `STAR-` number, which is no done line here; a fork's or a stranger's PR, which is never
-looked up; a number that is only quoted (`>`) or in a code block; a PR closed unmerged. **A dry run moves nothing and still ends
+looked up; a number that is only quoted (`>`) or code (a block, four spaces, or alone in backticks); a PR closed
+unmerged, which is never looked up, at the close or at an edit later. **A dry run moves nothing and still ends
 green.** postmark-telemetry, the one private repository, got neither the organization's secret nor its variable, so it needs both of its
 own.
 

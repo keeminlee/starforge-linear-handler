@@ -31,7 +31,7 @@ const event = (action, o = {}) => ({
     number: 51, draft: o.draft ?? false, merged: o.merged ?? false, body: o.body ?? 'closes WLD-51',
     base: { ref: o.base ?? 'train/2026-w43' }, head: { ref: o.head ?? 'wld-51-fix', sha: o.headSha, repo: { full_name: o.headRepo ?? o.repo ?? 'postmark-town/postmark-office' } },
     merge_commit_sha: o.mergeSha,
-    user: { login: o.author ?? 'bevel-starforge[bot]' },
+    state: o.state, user: { login: o.author ?? 'bevel-starforge[bot]' },
     merged_by: o.merged ? { login: o.mergedBy ?? 'wright-starforge' } : null,
   },
 });
@@ -511,6 +511,11 @@ test('POS-1417: a number nobody has fails the check, with its number; one that i
   const there = wire({ 'WLD-51': { state: 'In Review' } }), ok = await live(event('closed', { merged: true }), there);
   assert.equal(ok.check.ok, true); assert.ok(there.sent.includes('state'));
 });
+test('POS-1417: a PR closed unmerged is never looked up, at the close or at an edit later; an open one that is edited is (control)', async () => {
+  for (const [ev, sent, ok] of [[event('closed'), 0, true], [event('edited', { state: 'closed' }), 0, true], [event('edited', { state: 'open' }), 1, false], [event('edited', { state: 'closed', merged: true }), 1, false]]) {
+    const w = wire({}), r = await live(ev, w); assert.deepEqual([w.sent.filter((x) => x === 'issue').length, r.check.ok], [sent, ok], `${ev.action} ${ev.pull_request.state}`);
+  }
+});
 test('POS-1417: an old number Linear follows to its new one (UI-55, now POS-2050) is found, moves, and stays green', async () => {
   const w = wire({ 'UI-55': { key: 'POS-2050', previousKeys: ['POS-2050', 'UI-55'], state: 'In Review' } }), r = await live(ui('closed', { merged: true }), w);
   assert.equal(r.check.ok, true); assert.deepEqual(r.did, ['POS-2050: In Review → On the Train']);
@@ -529,6 +534,22 @@ test('POS-1417: Linear away for longer fails the run, by name, after about a min
   await assert.rejects(() => live(event('closed', { merged: true }), refused), /Linear token: HTTP 401/); assert.deepEqual(refused.waited, []);
   // any other refusal of the lookup is the handler's trouble, never read as "that number doesn't exist"
   await assert.rejects(() => live(event('closed', { merged: true }), wire({ 'WLD-51': { state: 'In Review' } }, [{ on: 'issue', is: 400 }])), /Linear: HTTP 400/);
+});
+// Truey's FIX on #19: a tag or a join asked a new client for each issue, and each waited anew: five issues took 350 s or 750 s,
+// and at 300 s GitHub ends the job as "cancelled", which rings nobody.
+test('POS-1417: a long outage costs one run its pauses once, however many issues it has, refused or hanging, from the start or from the middle', async () => {
+  const keys = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => `WLD-${n}`), issues = Object.fromEntries(keys.map((k) => [k, { state: 'In Review' }]));
+  const prs = keys.map((k, i) => prOf(event('closed', { merged: true, base: 'main', head: `hotfix/${i}`, body: `closes ${k}` })));
+  const tag = (w) => handleTag(tagEvent(), { linear: w.linear, tagPrs: async () => ({ prs }) });
+  const join = (w) => handleWith(event('closed', { merged: true, head: 'project/hearth', body: '' }), { linear: w.linear, joinPrs: async () => ({ prs: prs.map((p) => ({ ...p, base: 'project/hearth' })) }) });
+  const okFirst = (n, how) => [...Array(n).fill(0), ...Array(99).fill(how)]; // 0: that call is answered as usual
+  for (const run of [tag, join]) for (const how of ['gone', 503]) for (const before of [0, 5]) {
+    const w = wire(issues, okFirst(before, how)), said = await run(w).then(() => 'no failure', (e) => e.message);
+    for (const k of keys.slice(before ? 1 : 0)) assert.match(said, new RegExp(`${k}: Linear(?: can't be reached| token: HTTP 503|: HTTP 503)`), `${run.name} ${how} ${before}`);
+    const seconds = w.waited.reduce((a, b) => a + b, 0) + 20 * (w.sent.length - before); // each unanswered call may hang its 20 seconds
+    assert.deepEqual(w.waited, PAUSES); assert.ok(seconds <= 200, `${seconds} s at the worst, of the job's 300`);
+  }
+  const fine = wire(issues, ['gone']); await tag(fine); assert.equal(fine.sent.filter((x) => x === 'state').length, keys.length, 'control: a short one, and all eight move');
 });
 test('POS-1417: a comment is never sent twice: one whose answer is lost fails the run, as before', async () => {
   const w = wire({ 'WLD-51': { state: 'Gated' } }, [{ on: 'comment', is: 502 }]);
@@ -550,7 +571,7 @@ test('POS-1417: the whole program without a key: our PR that names an issue fail
   for (const dry of ['1', '0']) { // until this, the dry one read "not found on Linear" and ended green: that is what postmark-telemetry ran
     const [code, ok, said] = program(event('closed', { merged: true }), dry);
     assert.deepEqual([code, ok], [2, null]); assert.match(said, /no Linear key \(LINEAR_APP is empty/);
-    for (const [why, ev] of [["a fork's", event('closed', { merged: true, headRepo: 'someone/postmark-office' })], ["a stranger's", event('opened', { author: 'a-stranger' })], ['no issue named', event('opened', { draft: true, head: 'tidy-up', body: 'a draft' })], ['a STAR number', event('opened', { draft: true, head: 'star-12-x', body: 'closes STAR-12' })]]) assert.deepEqual(program(ev, dry).slice(0, 2), [0, 'true'], why);
+    for (const [why, ev] of [["a fork's", event('closed', { merged: true, headRepo: 'someone/postmark-office' })], ["a stranger's", event('opened', { author: 'a-stranger' })], ['no issue named', event('opened', { draft: true, head: 'tidy-up', body: 'a draft' })], ['a STAR number', event('opened', { draft: true, head: 'star-12-x', body: 'closes STAR-12' })], ['closed unmerged', event('closed')], ['closed unmerged, edited later', event('edited', { state: 'closed' })]]) assert.deepEqual(program(ev, dry).slice(0, 2), [0, 'true'], why);
   }
 });
 
