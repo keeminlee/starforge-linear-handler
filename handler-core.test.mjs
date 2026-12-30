@@ -2,7 +2,9 @@
 // Run: node --test handler-core.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decide, doneLine, branchKey, pathsOf, routeOf, rungOf, DONE_STATES, previousTag, prNumbersOf, tagIntents, decideTag, hasReleaseTags, tagOf, townCodePath, isProjectBase, isJoin, joinIntents, decideJoin, PROJECT_DONE_WORDS } from './handler-core.mjs';
+import { existsSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { decide, doneLine, branchKey, pathsOf, routeOf, rungOf, DONE_STATES, previousTag, prNumbersOf, tagIntents, decideTag, hasReleaseTags, tagOf, townCodePath, isProjectBase, isJoin, joinIntents, decideJoin, RED_ZONE, PROJECT_DONE_WORDS } from './handler-core.mjs';
 
 const pr = (o = {}) => ({ repo: 'postmark-town/postmark-office', number: 51, base: 'train/2026-w43', draft: false, merged: false, author: 'bevel-starforge[bot]', mergedBy: 'wright-starforge', files: null, headRef: 'wld-51-fix', title: 'A fix', body: 'Fixes the thing.\n\ncloses WLD-51\n', ...o });
 const issue = (state, key = 'WLD-51') => ({ key, state });
@@ -71,7 +73,18 @@ test('B: a PR from outside our authors never moves Linear', () => {
 });
 
 // ── § B: the red zone ──
-for (const state of ['Gated', 'Needs a Sitting', "Darko's Call"]) {
+// written out here, not read from the code, so a state taken out of the code turns these red
+const RED = ['Gated', 'Needs a Sitting', 'Needs a Decision', 'Needs Doing', 'Needs Checking', "Darko's Call"];
+// Linear's own names, as the house keeps them: the rig's linear-states.mjs, which its watcher reads and whoever renames a state
+// updates. The rig is a private repo, so CI can't read it and skips this by name; on the house's PC it runs.
+const NAMES = process.env.LINEAR_STATES || 'G:/starforge-rig/windows/watcher/linear-states.mjs';
+test('the red zone is Gated and every waiting state Linear has, by the names the house keeps (CORE-289)', { skip: existsSync(NAMES) ? false : `no list of the state names at ${NAMES}: set LINEAR_STATES to the rig's linear-states.mjs` }, async () => {
+  const { CALL_STATES, OTHER_NEEDS } = await import(pathToFileURL(NAMES).href);
+  // CALL_STATES is newest name first; its last is the old name Starforge's own Linear still has
+  assert.deepEqual([...RED_ZONE].sort(), ['Gated', CALL_STATES[0], ...OTHER_NEEDS, "Darko's Call"].sort());
+});
+test('the red zone is the six states below, and no other', () => assert.deepEqual([...RED_ZONE].sort(), [...RED].sort()));
+for (const state of RED) {
   for (const [event, p] of [['opened', { draft: true }], ['opened', {}], ['ready_for_review', {}], ['closed', { merged: true }]]) {
     test(`B: red zone: ${state}, ${event}${p.draft ? ' (draft)' : ''}${p.merged ? ' (merged)' : ''} → no move, one note`, () => {
       const r = run(event, p, issue(state));
@@ -84,7 +97,7 @@ test("B: Gated's note names who lifts it, its gater or named lifter; the rest of
   const g = run('closed', { merged: true }, issue('Gated')).note;
   assert.match(g, /whoever put it into Gated, or the lifter its Gate line names, moves it out once the gate is met: linear-plan move WLD-51 "<state>", with the evidence/);
   assert.doesNotMatch(g, /only a hand/);
-  for (const s of ['Needs a Sitting', "Darko's Call"]) assert.match(run('closed', { merged: true }, issue(s)).note, /red zone: only a hand moves it out/);
+  for (const s of RED.filter((x) => x !== 'Gated')) assert.match(run('closed', { merged: true }, issue(s)).note, /red zone: only a hand moves it out/);
 });
 test("B: the WLD-51 case: five PR events, Darko's Call never left", () => {
   for (const e of ['opened', 'ready_for_review', 'closed']) assert.equal(run(e, { merged: e === 'closed' }, issue("Darko's Call")).move, null);
@@ -354,7 +367,6 @@ test('POS-1358: an unsure in a join\'s range is a note and no move', () => {
   const r = decideJoin({ join, pr: built(4, { body: 'unsure · WLD-4' }), issue: issue('In Review', 'WLD-4'), kind: 'unsure' });
   assert.equal(r.move, null); assert.match(r.note, /an unsure for WLD-4 .* stays in In Review/);
 });
-const RED = ['Gated', 'Needs a Sitting', "Darko's Call"];
 
 // ── the ladder's first rung, by author ──
 test('rungs: a pod App is its lead; Wright for in-session and Keemin; a meep app or resident is nobody', () => {
@@ -655,7 +667,7 @@ test('tag mode: a done-type (or closed-out) issue is left alone, with no note', 
   for (const s of [...DONE_STATES, 'Canceled', 'Duplicate']) { const r = tagOn(s); assert.equal(r.move, null, s); assert.equal(r.note, null, s); }
 });
 test('tag mode: the red zone is never left, and a state no hotfix waits in is a note for a hand', () => {
-  for (const s of ['Gated', 'Needs a Sitting', "Darko's Call"]) { const r = tagOn(s); assert.equal(r.move, null, s); assert.match(r.note, new RegExp(`stays in ${s}`), s); }
+  for (const s of RED) { const r = tagOn(s); assert.equal(r.move, null, s); assert.match(r.note, new RegExp(`stays in ${s}`), s); }
   for (const s of ['Backlog', 'Ready', 'Queued']) { const r = tagOn(s); assert.equal(r.move, null, s); assert.match(r.note, /set it by hand/, s); }
   assert.deepEqual(tagOn('Some New State').move, null);
 });

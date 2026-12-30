@@ -308,6 +308,11 @@ test('CORE-416: a red-zone issue holds, and a hotfix note from before the move s
   await handle(ui('closed', { merged: true }), other);
   assert.deepEqual(other.calls, [['state', 'id-UI-55', 's-On the Train']], "another issue's hotfix holds nothing");
 });
+test("CORE-416: the number the PR names needn't be the last one the issue had", async () => {
+  const L = moved({ state: 'In Review', previousKeys: ['UI-55', 'CORE-9', 'WLD-3'] });
+  await handle(ui('closed', { merged: true }), L);
+  assert.deepEqual(L.calls, [['state', 'id-UI-55', 's-On the Train']]);
+});
 test('CORE-416: an answer that never had the number the PR names is still not that issue', async () => {
   for (const previousKeys of [undefined, [], ['UI-5'], ['UI-555']]) {
     const L = moved({ state: 'In Review', previousKeys }), r = await handle(ui('closed', { merged: true }), L);
