@@ -23,7 +23,8 @@ postmark-telemetry `docs/canon/`). Every PR event in postmark-town's repos runs 
 (the handler's own Linear app, client credentials from postmark-town's org secret `LINEAR_HANDLER_APP`, two lines,
 passed into the reusable workflow as `LINEAR_APP`). A caller pins this repo by commit: replace both `HANDLER_SHA`s in
 `caller/linear-handler.yml` with the reviewed commit.
-`HANDLER_DRY=1 node handler.mjs <event.json>` says what it would do and changes nothing.
+`HANDLER_DRY=1 node handler.mjs <event.json>` says what it would do and changes nothing; it needs `LINEAR_APP` to look the
+issue up.
 
 The handler's Linear app user is **handler meepling** (`134f09b4-b96c-4156-8f12-2c33a5d1ab48`), so its moves and notes read
 as the handler's, never a hand's. Every run mints with the same scopes (`read,write`): Linear returns the live token for
@@ -38,9 +39,17 @@ unsetting it. Before it goes live, a dry repeat of a red-zone event must say "no
 exists.
 
 ## What fails, and what that means
-The job has two steps. **`linear`** fails only when the handler could not act: Linear down, a bad secret, an unknown
-state. That is the alarm, and the job summary says why. **`done line`** fails when the PR's done line needs fixing,
-which is the PR author's to fix and never an alarm.
+The job has two steps. **`linear`** fails only when the handler could not act: Linear down for longer than about a minute, a bad
+secret or none, an unknown state, or a release tag or a join whose PR names an issue Linear doesn't have. That is the alarm, and
+the job summary says why. **`done line`** fails when the PR's done line needs fixing, which is the PR author's to fix and never
+an alarm.
+
+**A run that names an issue and can't find it never ends green** (POS-1417): no key fails `linear`, a number Linear doesn't have
+fails `done line`. If the number is right, the repository's key opens another workspace. These stay as they were: an old number
+Linear follows (`UI-55`, now in POS); a `STAR-` number, which is no done line here; a fork's or a stranger's PR, which is never
+looked up; a number that is only quoted (`>`) or in a code block; a PR closed unmerged. **A dry run moves nothing and still ends
+green.** postmark-telemetry, the one private repository, got neither the organization's secret nor its variable, so it needs both of its
+own.
 
 ## The rules a merge must pass (review-handler, 10-14)
 - The done line and the branch name the same issue.

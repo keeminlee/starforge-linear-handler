@@ -13,7 +13,7 @@
 // "linear" step fails, which is what the sentinel's probe reads; review-handler #3).
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { decide, decideJoin, decideTag, hasReleaseTags, isJoin, issueKeyOf, joinIntents, pathsOf, previousTag, prNumbersOf, rungOf, tagIntents, tagOf, takesMain, sayingOldNumber, RED_ZONE } from './handler-core.mjs';
+import { decide, decideJoin, decideTag, hasReleaseTags, isJoin, issueKeyOf, joinIntents, pathsOf, previousTag, prNumbersOf, rungOf, tagIntents, tagOf, takesMain, namesItself, sayingOldNumber, RED_ZONE } from './handler-core.mjs';
 
 const CONFIG = JSON.parse(readFileSync(new URL('./handler-config.json', import.meta.url), 'utf8'));
 
@@ -133,6 +133,7 @@ async function joinMoves(pr, deps, client, { dry, did, failed, log }) {
   for (const { key, pr: built, kind } of joinIntents({ join: pr, prs })) {
     try {
       const issue = await (await client()).issue(key);
+      if (!issue && namesItself(built, key)) throw new Error(`not found on Linear (#${built.number} names it)`);
       const r = decideJoin({ join: pr, pr: built, issue, kind });
       if (issue) r.note = sayingOldNumber(r.note, key, issue);
       if (issue && r.move) {
@@ -170,6 +171,7 @@ export async function handleTag(ev, deps, { dry = false, log = () => {} } = {}) 
   for (const { key, pr, kind } of intents) {
     try {
       const issue = await (await client()).issue(key);
+      if (!issue && namesItself(pr, key)) throw new Error(`not found on Linear (#${pr.number} names it)`);
       const r = decideTag({ tag, pr, issue, kind });
       if (issue) r.note = sayingOldNumber(r.note, key, issue);
       if (issue && r.move) {
@@ -191,27 +193,46 @@ export async function handleTag(ev, deps, { dry = false, log = () => {} } = {}) 
 
 // ── the real clients ──
 
-async function linearClient(env) {
+/** The pauses, in seconds, before Linear is asked again when it can't be reached (no answer, 429 or a 5xx): a minute's outage is
+ *  waited out, a longer one fails the run. One run has these three and no more, so it stays inside the job's five minutes. */
+export const PAUSES = [10, 20, 40];
+
+/** Linear, as the handler uses it. A key is needed in a dry run too: without one nothing can be looked up, and until POS-1417
+ *  such a run read every issue as "not found" and ended green (postmark-telemetry, from November to 28 December 2026). */
+export async function linearClient(env, { ask = fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), log = console.log } = {}) {
   const [clientId, clientSecret] = String(env.LINEAR_APP ?? '').split(/\r?\n/).map((s) => s.trim());
-  if (!clientId || !clientSecret) throw new Error('no Linear app credentials (LINEAR_APP: two lines, client id then secret)');
-  const t = await fetch('https://api.linear.app/oauth/token', {
+  if (!clientId || !clientSecret) throw new Error("no Linear key (LINEAR_APP is empty: this repository's secret LINEAR_HANDLER_APP, two lines, client id then secret), so no issue was looked up");
+  const pauses = [...PAUSES];
+  // `once`: never sent twice, for a write that a second sending would double
+  const reach = async (url, init, once = false) => {
+    for (;;) {
+      let r = null, why;
+      try { r = await ask(url, { ...init, signal: AbortSignal.timeout(20_000) }); if (r.status !== 429 && r.status < 500) return r; why = `HTTP ${r.status}`; } catch (e) { why = e.message; }
+      if (once || !pauses.length) { if (r) return r; throw new Error(`Linear can't be reached (${why})`); }
+      const s = pauses.shift();
+      log(`Linear can't be reached (${why}); asking again in ${s} s`);
+      await sleep(s * 1000);
+    }
+  };
+  const t = await reach('https://api.linear.app/oauth/token', {
     method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ grant_type: 'client_credentials', client_id: clientId, client_secret: clientSecret, scope: 'read,write' }),
-    signal: AbortSignal.timeout(30_000),
   });
   if (!t.ok) throw new Error(`Linear token: HTTP ${t.status}`);
   const token = (await t.json()).access_token;
-  const gql = async (query, variables) => {
-    const r = await fetch('https://api.linear.app/graphql', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ query, variables }), signal: AbortSignal.timeout(30_000) });
-    const j = await r.json();
-    if (!r.ok || j.errors) throw new Error(`Linear: ${j.errors?.[0]?.message ?? `HTTP ${r.status}`}`);
+  const gql = async (query, variables, once = false) => {
+    const r = await reach('https://api.linear.app/graphql', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ query, variables }) }, once);
+    const j = await r.json().catch(() => (r.ok ? { errors: [{ message: 'an answer that is not JSON' }] } : {}));
+    if (!r.ok || j.errors) throw Object.assign(new Error(`Linear: ${j.errors?.[0]?.message ?? `HTTP ${r.status}`}`), { said: j.errors?.[0]?.message });
     return j.data;
   };
   const viewer = (await gql('query{ viewer{ id } }')).viewer.id;
   const states = {};
   return {
     async issue(key) {
-      const d = await gql('query($id:String!){ issue(id:$id){ id identifier previousIdentifiers team{ id } state{ name } delegate{ id name } comments(first:100){ nodes{ body user{ id } } } } }', { id: key });
+      // Linear answers a number nobody has with this error, not with null (read 30 December 2026); any other error fails the run
+      const d = await gql('query($id:String!){ issue(id:$id){ id identifier previousIdentifiers team{ id } state{ name } delegate{ id name } comments(first:100){ nodes{ body user{ id } } } } }', { id: key })
+        .catch((e) => { if (e.said === 'Entity not found: Issue') return { issue: null }; throw e; });
       const i = d.issue;
       if (!i) return null;
       return { id: i.id, key: i.identifier, previousKeys: i.previousIdentifiers, teamId: i.team.id, state: i.state.name, delegateId: i.delegate?.id ?? null, holder: i.delegate?.name ?? null,
@@ -223,7 +244,7 @@ async function linearClient(env) {
     },
     setState: (id, stateId) => gql('mutation($id:String!,$s:String!){ issueUpdate(id:$id, input:{ stateId:$s }){ success } }', { id, s: stateId }),
     setDelegate: (id, userId) => gql('mutation($id:String!,$u:String!){ issueUpdate(id:$id, input:{ delegateId:$u }){ success } }', { id, u: userId }),
-    comment: (issueId, body) => gql('mutation($i:CommentCreateInput!){ commentCreate(input:$i){ success } }', { i: { issueId, body } }),
+    comment: (issueId, body) => gql('mutation($i:CommentCreateInput!){ commentCreate(input:$i){ success } }', { i: { issueId, body } }, true),
   };
 }
 
@@ -262,7 +283,7 @@ if (isMain) {
     const log = (s) => { lines.push(s); console.log(s); };
     let r;
     try {
-      const linear = dry && !process.env.LINEAR_APP ? () => stubFromNothing() : () => linearClient(process.env);
+      const linear = () => linearClient(process.env, { log });
       r = tagOf(ev) ? await handleTag(ev, { linear, tagPrs: (repo, tag) => tagPrsWith(githubApi, repo, tag) }, { dry, log })
         : await handle(ev, { linear, files: prFiles, joinPrs: (pr) => joinPrsWith(githubApi, pr) }, { dry, log });
     } catch (e) {
@@ -276,7 +297,5 @@ if (isMain) {
     summary([`**${dry ? 'dry run' : 'live'}** · ${r.check.ok ? 'ok' : 'the done line needs fixing'}: ${r.check.summary}`, ...lines.map((l) => `- ${l}`)]);
     return 0;
   };
-  // a dry run with no credentials reads nothing from Linear: the issue reads as not found
-  function stubFromNothing() { return { issue: async () => null, stateId: async () => null }; }
   main().then((c) => { process.exitCode = c; });
 }

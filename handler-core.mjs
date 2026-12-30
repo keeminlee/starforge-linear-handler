@@ -8,7 +8,7 @@
 //             into a Project's branch, or a merge that could not be routed); one per PR, never per event
 //     ladder  the rung an unsure goes to first (the lane's lead, or wright for an in-session lane), else null;
 //             the caller delegates the issue to it, and the house's doorbell rings the new holder (rule 6)
-//     check   { ok, summary } for the PR's own check run: a ready PR without a done line fails it
+//     check   { ok, summary } for the PR's own check run: a ready PR without a done line fails it, and so does a number Linear doesn't have
 
 // QUA: Quality, in UI's place (CORE-416, Darko 2026-12-29). UI stays, because an open PR may still name an old UI number.
 export const TEAMS = ['POS', 'WLD', 'CORE', 'CON', 'QUA', 'UI'];
@@ -81,6 +81,11 @@ export function issueKeyOf(pr) {
   const d = doneLine(pr.body);
   return d.error ? branchKey(pr.headRef) : d.key;
 }
+
+/** Whether a PR names an issue in its own voice: by its branch, or by a done line that is neither quoted (`>`) nor in a code
+ *  block. Those two may repeat another PR's words, so a number missing from Linear there is nobody's mistake (POS-1417). */
+export const namesItself = (pr, key) => branchKey(pr.headRef) === key
+  || doneLine(String(pr.body ?? '').replace(/^ {0,3}(```+|~~~+)[\s\S]*?(?:^ {0,3}\1.*$|$(?![\s\S]))/gm, '').replace(/^\s*>.*$/gm, '')).key === key;
 
 /**
  * Where a merge that finishes its issue goes, by repo, base and (for a site PR into main) its changed files:
@@ -186,7 +191,12 @@ export function decide({ event, pr, issue }) {
   if (!rungOf(pr.author)) return none({ ok: true, summary: 'not one of our authors; Linear untouched' });
   const named = issueKeyOf(pr);
   if (!named) return none(check);
-  if (!issue || !numbersOf(issue).includes(named)) return none({ ...check, summary: `${check.summary}; ${named} not found on Linear` });
+  // a number that isn't there fails the PR's check (POS-1417): until then the run ended green and moved nothing. Not on a PR closed
+  // unmerged, which has nothing to move, nor for a number it only quotes
+  if (!issue || !numbersOf(issue).includes(named)) {
+    const matters = !(event === 'closed' && !pr.merged) && namesItself(pr, named);
+    return none({ ok: check.ok && !matters, summary: `${check.summary}; ${named} not found on Linear${matters ? ', so nothing moves: put the right number in the done line (or the branch); if it is right, this repository\'s Linear key opens another workspace' : ''}` });
+  }
   const key = issue.key; // the number it has now
 
   const merged = event === 'closed' && pr.merged;

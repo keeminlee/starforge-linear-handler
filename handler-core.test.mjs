@@ -57,9 +57,27 @@ test('B: no linked issue → nothing on Linear', () => {
   const r = run('opened', { body: 'no line', headRef: 'misc-cleanup' }, null);
   assert.equal(r.move, null); assert.equal(r.note, null);
 });
-test('B: the issue is not on Linear → nothing, and the check says so', () => {
-  const r = run('ready_for_review', {}, null);
-  assert.equal(r.move, null); assert.match(r.check.summary, /not found/);
+// Until POS-1417 (30 December 2026) the check passed here and only said so, in a log nobody reads.
+test('B: the issue is not on Linear → nothing moves, and the check fails and says what to fix', () => {
+  for (const [event, o] of [['opened', { draft: true }], ['ready_for_review', {}], ['edited', {}], ['closed', { merged: true }], ['opened', { draft: true, body: 'no line yet' }]]) {
+    const r = run(event, o, null);
+    assert.equal(r.move, null); assert.equal(r.note, null); assert.equal(r.check.ok, false, event);
+    assert.match(r.check.summary, /WLD-51 not found on Linear, so nothing moves: put the right number in the done line/);
+  }
+});
+test('POS-1417: what must not fail for a number that is not on Linear', () => {
+  const quiet = (event, o) => { const r = run(event, o, null); assert.equal(r.check.ok, true, r.check.summary); assert.equal(r.move, null); };
+  quiet('closed', { merged: false });                                                                    // closed unmerged: nothing to move
+  quiet('closed', { merged: true, author: null });                                                       // a fork's (handler.mjs prOf gives it no author)
+  quiet('closed', { merged: true, author: 'a-stranger' });
+  quiet('opened', { draft: true, headRef: 'fix-x', body: 'This follows WLD-999999, and closes WLD-999998 in spirit.' }); // in prose
+  for (const body of ['> closes WLD-51', '```\ncloses WLD-51\n```', 'As #7 said:\n~~~\nunsure · WLD-51\n~~~\nand so on']) quiet('ready_for_review', { headRef: 'fix-x', body }); // quoted, or a code block
+  quiet('closed', { merged: true, headRef: 'take-main/y1-w31', body: 'closes WLD-51' });
+  // STAR is Starforge's own workspace: no done line and no branch here, so it is never looked up. What a ready PR without a done line gets is as before
+  quiet('opened', { draft: true, headRef: 'star-12-x', body: 'closes STAR-12' });
+  assert.match(run('ready_for_review', { headRef: 'star-12-x', body: 'closes STAR-12' }, null).check.summary, /no done line/);
+  // the control: beside a quote of the same words, the PR's own line counts
+  assert.equal(run('ready_for_review', { headRef: 'fix-x', body: '> closes WLD-51\n\ncloses WLD-51' }, null).check.ok, false);
 });
 test('B: a ready PR with no done line: the hint offers closes or unsure, never "part N of M" (TRACKING; Darko 2026-11-05)', () => {
   const r = run('ready_for_review', { body: 'no line here' }, issue('Building'));
@@ -379,7 +397,7 @@ test('rungs: a pod App is its lead; Wright for in-session and Keemin; a meep app
   assert.equal(rungOf('app/alance-starforge'), 'alance');
   assert.equal(rungOf('wright-starforge'), 'wright');
   assert.equal(rungOf('keeminlee'), 'wright');
-  for (const who of ['alance-starforge', 'rei-starforge', 'postmark-architect-meep', 'foundoutanyway', undefined]) assert.equal(rungOf(who), null);
+  for (const who of ['alance-starforge', 'jetto-starforge', 'rivet-starforge', 'bevel-starforge', 'facet-starforge', 'rei-starforge', 'postmark-architect-meep', 'foundoutanyway', undefined]) assert.equal(rungOf(who), null);
 });
 test('B: an in-session lane’s unsure goes to Wright', () => {
   assert.equal(run('closed', { merged: true, body: 'unsure · WLD-51', author: 'wright-starforge' }, issue('In Review')).ladder, 'wright');
