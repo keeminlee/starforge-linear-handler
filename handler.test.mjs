@@ -50,6 +50,19 @@ test("red zone: Darko's Call is never left; one note, and a redelivered event ad
   await handle(event('closed', { merged: true }), again);
   assert.deepEqual(again.calls, []);
 });
+test('a waiting state: the note says who holds the issue, once, though the holder changes; Gated and an issue nobody holds say none (CORE-289)', async () => {
+  const at = (o) => stubLinear({ 'WLD-51': o }), merged = event('closed', { merged: true, body: 'unsure · WLD-51' });
+  for (const state of ['Needs a Decision', 'Needs Doing', 'Needs Checking']) {
+    const L = at({ state, holder: 'Bevel' }); await handle(merged, L);
+    assert.deepEqual(L.calls.map((c) => c[0]), ['comment'], `${state}: a note, no move and nobody new asked`);
+    assert.match(L.calls[0][2], new RegExp(`^postmark-office#51 names WLD-51; it stays in ${state} \\(.*\\)\\. Bevel holds it\\.$`));
+    for (const holder of ['Bevel', 'Wright', null]) { const again = at({ state, holder, handlerNotes: [L.calls[0][2]] }); await handle(event('ready_for_review'), again); assert.deepEqual(again.calls, [], `${state}, now ${holder}'s`); }
+    const nobody = at({ state, holder: null }); await handle(merged, nobody); assert.doesNotMatch(nobody.calls[0][2], /holds it|null/);
+  }
+  const gated = at({ state: 'Gated', holder: 'Bevel' }); await handle(merged, gated); assert.doesNotMatch(gated.calls[0][2], /holds it/);
+  const building = at({ state: 'In Review', holder: 'Bevel' }); await handle(merged, building); assert.doesNotMatch(building.calls[0][2], /holds it/);
+  assert.match(readFileSync(new URL('./handler.mjs', import.meta.url), 'utf8'), /delegate\{ id name \}[\s\S]*holder: i\.delegate\?\.name \?\? null,/, 'the client asks for the name and hands it on (reads the source)');
+});
 test('merged into train, closes → On the Train', async () => {
   const L = stubLinear({ 'WLD-51': { state: 'In Review' } });
   await handle(event('closed', { merged: true }), L);

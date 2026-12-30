@@ -5,7 +5,8 @@ postmark-telemetry `docs/canon/`). Every PR event in postmark-town's repos runs 
 (`caller/linear-handler.yml`, copied into each repo's `.github/workflows/`), which calls the reusable workflow here.
 
 - **The red zone** (Gated, Needs a Sitting, Needs a Decision, Needs Doing, Needs Checking, and Darko's Call, the old name of
-  Needs a Decision): a PR event there moves nothing and leaves one note. All but Gated are left only by a hand; Gated is left by whoever put it there, or the lifter its Gate line names, once the gate is met
+  Needs a Decision): a PR event there moves nothing and leaves one note. All but Gated are left only by a hand, and the note says who
+  holds the issue; Gated is left by whoever put it there, or the lifter its Gate line names, once the gate is met
   (`linear-plan move`, with the evidence; STAR-152, Darko 2026-11-09), and its note says so.
 - **The done line** is one required line in the PR body: `closes WLD-51` or `unsure · WLD-51`. A ready PR without one
   fails this check, and so does a ready PR with `part N of M · WLD-51`: one piece, one sub-issue, `closes` (TRACKING;
