@@ -13,7 +13,7 @@
 // "linear" step fails, which is what the sentinel's probe reads; review-handler #3).
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { decide, decideJoin, decideTag, hasReleaseTags, isJoin, issueKeyOf, joinIntents, pathsOf, previousTag, prNumbersOf, rungOf, tagIntents, tagOf, takesMain, sayingOldNumber } from './handler-core.mjs';
+import { decide, decideJoin, decideTag, hasReleaseTags, isJoin, issueKeyOf, joinIntents, pathsOf, previousTag, prNumbersOf, rungOf, tagIntents, tagOf, takesMain, sayingOldNumber, RED_ZONE } from './handler-core.mjs';
 
 const CONFIG = JSON.parse(readFileSync(new URL('./handler-config.json', import.meta.url), 'utf8'));
 
@@ -62,9 +62,11 @@ export async function handle(ev, deps, { dry = false, log = () => {} } = {}) {
     did.push(`${issue.key}: ${issue.state} → ${r.move}`);
   }
   if (issue && r.note) {
+    // a waiting state's note says who holds the issue (Wright, on #17). It isn't part of "already there": a new holder is no new fact
+    const held = RED_ZONE.has(issue.state) && issue.state !== 'Gated' && issue.holder ? ` ${issue.holder} holds it.` : '';
     // one note per fact: a re-run or a redelivered event never posts it twice
-    if ((issue.handlerNotes ?? []).includes(r.note)) did.push(`${issue.key}: note already there`);
-    else { if (!dry) await (await client()).comment(issue.id, r.note); did.push(`${issue.key}: note "${r.note}"`); }
+    if ((issue.handlerNotes ?? []).some((n) => n.startsWith(r.note))) did.push(`${issue.key}: note already there`);
+    else { if (!dry) await (await client()).comment(issue.id, r.note + held); did.push(`${issue.key}: note "${r.note}${held}"`); }
   }
   if (issue && r.ladder) {
     const to = CONFIG.delegates?.[r.ladder];
@@ -209,10 +211,10 @@ async function linearClient(env) {
   const states = {};
   return {
     async issue(key) {
-      const d = await gql('query($id:String!){ issue(id:$id){ id identifier previousIdentifiers team{ id } state{ name } delegate{ id } comments(first:100){ nodes{ body user{ id } } } } }', { id: key });
+      const d = await gql('query($id:String!){ issue(id:$id){ id identifier previousIdentifiers team{ id } state{ name } delegate{ id name } comments(first:100){ nodes{ body user{ id } } } } }', { id: key });
       const i = d.issue;
       if (!i) return null;
-      return { id: i.id, key: i.identifier, previousKeys: i.previousIdentifiers, teamId: i.team.id, state: i.state.name, delegateId: i.delegate?.id ?? null,
+      return { id: i.id, key: i.identifier, previousKeys: i.previousIdentifiers, teamId: i.team.id, state: i.state.name, delegateId: i.delegate?.id ?? null, holder: i.delegate?.name ?? null,
         handlerNotes: i.comments.nodes.filter((c) => c.user?.id === viewer).map((c) => c.body) };
     },
     async stateId(teamId, name) {

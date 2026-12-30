@@ -12,7 +12,9 @@
 
 // QUA: Quality, in UI's place (CORE-416, Darko 2026-12-29). UI stays, because an open PR may still name an old UI number.
 export const TEAMS = ['POS', 'WLD', 'CORE', 'CON', 'QUA', 'UI'];
-export const RED_ZONE = new Set(['Gated', 'Needs a Sitting', "Darko's Call"]);
+// The states only a hand leaves: Gated, and every state that waits on somebody, by its live name (CORE-289, 18 December 2026).
+// "Darko's Call" is Needs a Decision's old name, which Starforge's own Linear still uses.
+export const RED_ZONE = new Set(['Gated', 'Needs a Sitting', 'Needs a Decision', 'Needs Doing', 'Needs Checking', "Darko's Call"]);
 const RANK = { Backlog: 0, Ready: 1, Queued: 1, Building: 2, 'In Review': 3, 'On the Train': 4, 'Awaiting Settlement': 4, Hotfixed: 5, Shipped: 5, Done: 5, Canceled: 5, Duplicate: 5 };
 
 const KEY = `((?:${TEAMS.join('|')})-\\d+)`;
@@ -191,14 +193,16 @@ export function decide({ event, pr, issue }) {
   const acts = event === 'opened' || event === 'ready_for_review' || event === 'converted_to_draft' || merged;
   if (!acts) return none(check);
 
-  // one note per PR, whatever the event (review-handler #7): its words never depend on which event this is
+  // one note per PR before its merge, whatever the event (review-handler #7), and one for the merge, a second fact, which says
+  // what the done line claims (Wright, on #17)
   if (RED_ZONE.has(issue.state)) {
     // Gated is left by whoever put it there, or the lifter its Gate line names (STAR-172, Darko 2026-11-10; TRACKING § Gated); the rest of
     // the red zone only a hand leaves. Either way the handler moves nothing here.
     const leave = issue.state === 'Gated'
       ? `whoever put it into Gated, or the lifter its Gate line names, moves it out once the gate is met: linear-plan move ${key} "<state>", with the evidence`
       : 'red zone: only a hand moves it out';
-    return { move: null, ladder: null, check, note: `${label(pr)} names ${key}; it stays in ${issue.state} (${leave}).` };
+    const says = !merged ? `names ${key}` : d.error || d.kind === 'unsure' ? `merged, unsure whether it finishes ${key}` : d.kind === 'part' && d.n !== d.m ? `merged, part ${d.n} of ${d.m} of ${key}` : `merged and closes ${key}`;
+    return { move: null, ladder: null, check, note: `${label(pr)} ${says}; it stays in ${issue.state} (${leave}).` };
   }
   if (mismatch) {
     return { move: null, ladder: null, check, note: `${label(pr)}: ${mismatch}, so nothing moved; fix one of them.` };
