@@ -417,9 +417,10 @@ test('#6: a site PR into main whose files could not be read: a note, no move', (
   const r = run('closed', { merged: true, repo: 'postmark-town/postmark-site', base: 'main', files: null }, issue('In Review'));
   assert.equal(r.move, null); assert.match(r.note, /could not be read/);
 });
-test('#7: the red-zone note is the same words for every event of one PR', () => {
-  const notes = [['opened', { draft: true }], ['ready_for_review', {}], ['closed', { merged: true }]].map(([e, p]) => run(e, p, issue('Gated')).note);
-  assert.equal(new Set(notes).size, 1);
+test('#7: the red-zone note is the same words for every event of one PR before its merge, and the merge has its own (Wright, on #17)', () => {
+  const notes = [['opened', { draft: true }], ['ready_for_review', {}], ['converted_to_draft', { draft: true }], ['closed', { merged: true }]].map(([e, p]) => run(e, p, issue('Gated')).note);
+  assert.equal(new Set(notes.slice(0, 3)).size, 1);
+  assert.notEqual(notes[3], notes[0]);
 });
 
 // ── review-handler leftovers (10-14) ──

@@ -55,8 +55,8 @@ test('a waiting state: the note says who holds the issue, once, though the holde
   for (const state of ['Needs a Decision', 'Needs Doing', 'Needs Checking']) {
     const L = at({ state, holder: 'Bevel' }); await handle(merged, L);
     assert.deepEqual(L.calls.map((c) => c[0]), ['comment'], `${state}: a note, no move and nobody new asked`);
-    assert.match(L.calls[0][2], new RegExp(`^postmark-office#51 names WLD-51; it stays in ${state} \\(.*\\)\\. Bevel holds it\\.$`));
-    for (const holder of ['Bevel', 'Wright', null]) { const again = at({ state, holder, handlerNotes: [L.calls[0][2]] }); await handle(event('ready_for_review'), again); assert.deepEqual(again.calls, [], `${state}, now ${holder}'s`); }
+    assert.match(L.calls[0][2], new RegExp(`^postmark-office#51 merged, unsure whether it finishes WLD-51; it stays in ${state} \\(.*\\)\\. Bevel holds it\\.$`));
+    for (const holder of ['Bevel', 'Wright', null]) { const again = at({ state, holder, handlerNotes: [L.calls[0][2]] }); await handle(merged, again); assert.deepEqual(again.calls, [], `${state}, now ${holder}'s`); }
     const nobody = at({ state, holder: null }); await handle(merged, nobody); assert.doesNotMatch(nobody.calls[0][2], /holds it|null/);
   }
   const gated = at({ state: 'Gated', holder: 'Bevel' }); await handle(merged, gated); assert.doesNotMatch(gated.calls[0][2], /holds it/);
@@ -472,6 +472,24 @@ test('#8: a dry run says the note, and a repeat says "note already there"', asyn
   const r = await handle(event('ready_for_review'), first, { dry: true });
   assert.deepEqual(first.calls, []); assert.match(r.did[0], /note "/);
   const again = stubLinear({ 'WLD-51': { state: 'Gated', handlerNotes: [r.note] } });
-  const r2 = await handle(event('closed', { merged: true }), again, { dry: true });
+  const r2 = await handle(event('converted_to_draft', { draft: true }), again, { dry: true });
   assert.deepEqual(r2.did, ['WLD-51: note already there']);
+});
+// Wright, on #17: a merge on an issue in any waiting state leaves its own note, a second one for a second fact.
+const WAITING = ['Gated', 'Needs a Sitting', 'Needs a Decision', 'Needs Doing', 'Needs Checking', "Darko's Call"];
+const SAYS = [['closes WLD-51', 'merged and closes WLD-51'], ['unsure · WLD-51', 'merged, unsure whether it finishes WLD-51'], ['no line', 'merged, unsure whether it finishes WLD-51'], ['part 2 of 2 · WLD-51', 'merged and closes WLD-51'], ['part 1 of 2 · WLD-51', 'merged, part 1 of 2 of WLD-51']];
+/** The notes left after these events, each seeing the notes before it; nothing but a note is ever written. */
+const notesAfter = async (state, ...events) => {
+  const handlerNotes = [];
+  for (const ev of events) { const L = stubLinear({ 'WLD-51': { state, holder: 'Bevel', handlerNotes: [...handlerNotes] } }); await handle(ev, L); assert.deepEqual(L.calls.filter((c) => c[0] !== 'comment'), [], state); handlerNotes.push(...L.calls.map((c) => c[2])); }
+  return handlerNotes;
+};
+for (const [kind, before, repeats, count] of [['ready, then merged: two notes', 1, 0, 2], ['merged alone: one note', 0, 0, 1], ['the same merge again: nothing more', 1, 2, 2]]) test(`a merge in a waiting state, ${kind}`, async () => {
+  for (const state of WAITING) for (const [body, says] of SAYS) {
+    const merged = event('closed', { merged: true, body });
+    const notes = await notesAfter(state, ...Array(before).fill(event('ready_for_review', { body })), merged, ...Array(repeats).fill(merged));
+    assert.equal(notes.length, count, `${state} · ${body}`);
+    assert.ok(notes.at(-1).startsWith(`postmark-office#51 ${says}; it stays in ${state} (`), notes.at(-1));
+    if (before) assert.ok(notes[0].startsWith(`postmark-office#51 names WLD-51; it stays in ${state} (`), notes[0]);
+  }
 });

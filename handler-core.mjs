@@ -193,14 +193,16 @@ export function decide({ event, pr, issue }) {
   const acts = event === 'opened' || event === 'ready_for_review' || event === 'converted_to_draft' || merged;
   if (!acts) return none(check);
 
-  // one note per PR, whatever the event (review-handler #7): its words never depend on which event this is
+  // one note per PR before its merge, whatever the event (review-handler #7), and one for the merge, a second fact, which says
+  // what the done line claims (Wright, on #17)
   if (RED_ZONE.has(issue.state)) {
     // Gated is left by whoever put it there, or the lifter its Gate line names (STAR-172, Darko 2026-11-10; TRACKING § Gated); the rest of
     // the red zone only a hand leaves. Either way the handler moves nothing here.
     const leave = issue.state === 'Gated'
       ? `whoever put it into Gated, or the lifter its Gate line names, moves it out once the gate is met: linear-plan move ${key} "<state>", with the evidence`
       : 'red zone: only a hand moves it out';
-    return { move: null, ladder: null, check, note: `${label(pr)} names ${key}; it stays in ${issue.state} (${leave}).` };
+    const says = !merged ? `names ${key}` : d.error || d.kind === 'unsure' ? `merged, unsure whether it finishes ${key}` : d.kind === 'part' && d.n !== d.m ? `merged, part ${d.n} of ${d.m} of ${key}` : `merged and closes ${key}`;
+    return { move: null, ladder: null, check, note: `${label(pr)} ${says}; it stays in ${issue.state} (${leave}).` };
   }
   if (mismatch) {
     return { move: null, ladder: null, check, note: `${label(pr)}: ${mismatch}, so nothing moved; fix one of them.` };
