@@ -2,6 +2,7 @@
 // Run: node --test handler.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { handle as handleWith, handleTag, prOf, tagPrsWith, joinPrsWith } from './handler.mjs';
 const handle = (ev, L, opts) => handleWith(ev, { linear: L, files: async () => ['tools/x.mjs'] }, opts);
 
@@ -253,6 +254,83 @@ test('STAR-203 tag mode: a repo with no release tags (the town, world) or a non-
   }
   const v = await handleTag({ ref: 'refs/tags/v1', repository: { full_name: REPO } }, { linear: boom, tagPrs: boom });
   assert.match(v.check.summary, /not a release tag/);
+});
+
+// ── CORE-416: an issue whose number changed ──
+// UI's issues move into POS, and an open PR still says "closes UI-55". Linear answers UI-55 with the issue as it is now,
+// POS-2050, and lists its old numbers. Until this, the handler read that as "not found" and moved nothing.
+const moved = (o) => stubLinear({ 'UI-55': { key: 'POS-2050', previousKeys: ['CORE-9', 'UI-55'], ...o } });
+const ui = (action, o = {}) => event(action, { head: 'ui-55-doorstep', body: 'closes UI-55', ...o });
+/** One note, naming the new number and saying the old one once. */
+const oneNote = (L) => { const c = L.calls.filter((x) => x[0] === 'comment'); assert.equal(c.length, 1); assert.match(c[0][2], /POS-2050/); assert.equal(c[0][2].split('UI-55').length - 1, 1, c[0][2]); assert.match(c[0][2], /\(The PR says UI-55, POS-2050's old number\.\)$/); return c[0][2]; };
+
+test('CORE-416: a draft, a ready PR and a FIX naming the old number move the issue, with no note', async () => {
+  for (const [ev, state, to] of [[ui('opened', { draft: true }), 'Queued', 'Building'], [ui('ready_for_review'), 'Building', 'In Review'], [ui('converted_to_draft', { draft: true }), 'In Review', 'Building']]) {
+    const L = moved({ state }), r = await handle(ev, L);
+    assert.deepEqual(L.calls, [['state', 'id-UI-55', `s-${to}`]]);
+    assert.deepEqual(r.did, [`POS-2050: ${state} → ${to}`]);
+  }
+});
+test('CORE-416: merged with closes, the issue goes On the Train; the branch alone may name it too', async () => {
+  const L = moved({ state: 'In Review' });
+  await handle(ui('closed', { merged: true }), L);
+  assert.deepEqual(L.calls, [['state', 'id-UI-55', 's-On the Train']]);
+  const byBranch = moved({ state: 'Queued' });
+  await handle(ui('opened', { draft: true, body: '' }), byBranch);
+  assert.deepEqual(byBranch.calls, [['state', 'id-UI-55', 's-Building']]);
+});
+test('CORE-416: merged with unsure, the question goes up with one note, which says both numbers', async () => {
+  const L = moved({ state: 'In Review' });
+  await handle(ui('closed', { merged: true, body: 'unsure · UI-55' }), L);
+  assert.deepEqual(L.calls.map((c) => c[0]), ['comment', 'delegate']);
+  assert.match(oneNote(L), /does it finish POS-2050\?/);
+});
+test('CORE-416: an issue already Done stays Done, with one note, and a redelivered event adds none', async () => {
+  const L = moved({ state: 'Done' });
+  await handle(ui('closed', { merged: true }), L);
+  assert.deepEqual(L.calls.map((c) => c[0]), ['comment']);
+  const note = oneNote(L); assert.match(note, /POS-2050 is already Done/);
+  const again = moved({ state: 'Done', handlerNotes: [note] });
+  await handle(ui('closed', { merged: true }), again);
+  assert.deepEqual(again.calls, []);
+});
+test('CORE-416: a red-zone issue holds, and a hotfix note from before the move still holds its train copy', async () => {
+  const L = moved({ state: 'Gated' });
+  await handle(ui('ready_for_review'), L);
+  assert.deepEqual(L.calls.map((c) => c[0]), ['comment']); assert.match(oneNote(L), /names POS-2050; it stays in Gated .*linear-plan move POS-2050/);
+  const hotfix = (key) => `postmark-office#50 merged to main as a hotfix and closes ${key}; Hotfixed is set at its tag, by the handler (SHIPPING § 5). The state holds.`;
+  for (const was of ['UI-55', 'POS-2050']) {
+    const copy = moved({ state: 'In Review', handlerNotes: [hotfix(was)] });
+    await handle(ui('closed', { merged: true }), copy);
+    assert.deepEqual(copy.calls.map((c) => c[0]), ['comment'], was); assert.match(oneNote(copy), /a train copy of a hotfix that's on main/);
+  }
+  const other = moved({ state: 'In Review', handlerNotes: [hotfix('UI-5')] });
+  await handle(ui('closed', { merged: true }), other);
+  assert.deepEqual(other.calls, [['state', 'id-UI-55', 's-On the Train']], "another issue's hotfix holds nothing");
+});
+test('CORE-416: an answer that never had the number the PR names is still not that issue', async () => {
+  for (const previousKeys of [undefined, [], ['UI-5'], ['UI-555']]) {
+    const L = moved({ state: 'In Review', previousKeys }), r = await handle(ui('closed', { merged: true }), L);
+    assert.deepEqual(L.calls, []); assert.match(r.check.summary, /UI-55 not found on Linear/);
+  }
+});
+test('CORE-416: a PR that names the number the issue has now says nothing of the old one', async () => {
+  const L = stubLinear({ 'POS-2050': { state: 'Done', previousKeys: ['UI-55'] } });
+  await handle(event('closed', { merged: true, head: 'pos-2050-x', body: 'closes POS-2050' }), L);
+  assert.deepEqual(L.calls.map((c) => c[0]), ['comment']); assert.doesNotMatch(L.calls[0][2], /UI-55|old number/);
+});
+test('CORE-416: a release tag and a Project joining a train follow it too, each with one note', async () => {
+  const tag = moved({ state: 'In Review' });
+  await handleTag(tagEvent(), { linear: tag, tagPrs: async () => ({ prs: [prOf(ui('closed', { merged: true, base: 'main' }))] }) });
+  assert.deepEqual(tag.calls[0], ['state', 'id-UI-55', 's-Hotfixed']); oneNote(tag);
+  const join = moved({ state: 'In Review' });
+  await handleWith(event('closed', { head: 'project/doorstep', base: 'train/2026-w50', body: '', merged: true }), { linear: join, joinPrs: async () => ({ prs: [prOf(ui('closed', { merged: true, base: 'project/doorstep' }))] }) });
+  assert.deepEqual(join.calls[0], ['state', 'id-UI-55', 's-On the Train']); oneNote(join);
+});
+test('CORE-416: the Linear client asks for the old numbers and hands them on (reads the source: the client needs a real app)', () => {
+  const src = readFileSync(new URL('./handler.mjs', import.meta.url), 'utf8');
+  assert.match(src, /issue\(id:\$id\)\{ id identifier previousIdentifiers /);
+  assert.match(src, /previousKeys: i\.previousIdentifiers,/);
 });
 
 // ── POS-1358: a Project's branch, and a join (project/* into train/*) ──

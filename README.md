@@ -49,6 +49,9 @@ which is the PR author's to fix and never an alarm.
   is a site PR that touches only the live-on-merge paths (SHIPPING § 4), which is Shipped at merge.
 
 ## Known behaviours
+- **An issue whose number changed** (CORE-416: UI's issues moved into POS) is found by its old one: a PR that says
+  `closes UI-55` moves it, and a note names the number it has now and says the old one once. The done line and the branch
+  must still name the same number, so an open PR's `UI-` line is best left as it is.
 - **A merge through GitHub's merge queue** is merged by `github-merge-queue[bot]`, which is not one of ours, so Linear
   is untouched and the state is set by hand. None of our repos uses a merge queue today. If one starts to, add the
   queue's bot to `AUTHORS` deliberately.
