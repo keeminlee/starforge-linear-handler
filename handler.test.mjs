@@ -2,8 +2,12 @@
 // Run: node --test handler.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { handle as handleWith, handleTag, prOf, tagPrsWith, joinPrsWith } from './handler.mjs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { handle as handleWith, handleTag, prOf, tagPrsWith, joinPrsWith, linearClient, PAUSES } from './handler.mjs';
 const handle = (ev, L, opts) => handleWith(ev, { linear: L, files: async () => ['tools/x.mjs'] }, opts);
 
 const STATES = ['Backlog', 'Ready', 'Queued', 'Building', 'In Review', 'On the Train', 'Awaiting Settlement', 'Hotfixed', 'Shipped', 'Done', 'Gated', 'Needs a Sitting', "Darko's Call"];
@@ -27,7 +31,7 @@ const event = (action, o = {}) => ({
     number: 51, draft: o.draft ?? false, merged: o.merged ?? false, body: o.body ?? 'closes WLD-51',
     base: { ref: o.base ?? 'train/2026-w43' }, head: { ref: o.head ?? 'wld-51-fix', sha: o.headSha, repo: { full_name: o.headRepo ?? o.repo ?? 'postmark-town/postmark-office' } },
     merge_commit_sha: o.mergeSha,
-    user: { login: o.author ?? 'bevel-starforge[bot]' },
+    state: o.state, user: { login: o.author ?? 'bevel-starforge[bot]' },
     merged_by: o.merged ? { login: o.mergedBy ?? 'wright-starforge' } : null,
   },
 });
@@ -415,8 +419,8 @@ test('POS-1358: a merged join moves the issue of every PR merged into the Projec
   assert.equal(hand.move, null); assert.match(hand.check.summary, /a Project joining a train/);
 });
 test('POS-1358: the join PR names no issue, so Linear is read only for the range\'s issues', async () => {
-  const asked = [];
-  const L = { ...stubLinear({ 'WLD-7': { state: 'Building' }, 'WLD-8': { state: 'In Review' } }), issue: async (k) => { asked.push(k); return null; } };
+  const asked = [], stub = stubLinear({ 'WLD-7': { state: 'Building' }, 'WLD-8': { state: 'In Review' } });
+  const L = { ...stub, issue: async (k) => { asked.push(k); return stub.issue(k); } };
   await handleWith(joinEvent('closed', { body: 'closes WLD-51' }), joinDeps(L));
   assert.deepEqual(asked, ['WLD-7', 'WLD-8']);
 });
@@ -475,6 +479,102 @@ test('#8: a dry run says the note, and a repeat says "note already there"', asyn
   const r2 = await handle(event('converted_to_draft', { draft: true }), again, { dry: true });
   assert.deepEqual(r2.did, ['WLD-51: note already there']);
 });
+// ── POS-1417: a run that names an issue and can't find it never ends green ──
+const KEY2 = { LINEAR_APP: 'an-id\na-secret' };
+/** Linear as the real client meets it, over a stand-in for fetch: the answers are the ones Linear gave on 30 December 2026. `down`:
+ *  what the first calls get instead (a status, or 'gone' for no answer at all). */
+function wire(issues, down = []) {
+  const sent = [], waited = [], left = [...down];
+  const answer = (status, body) => ({ status, ok: status < 300, json: async () => body });
+  const ask = async (url, init) => {
+    const what = /oauth/.test(url) ? 'token' : /^mutation\(\$id:String!,\$s/.test(JSON.parse(init.body).query) ? 'state' : /commentCreate/.test(init.body) ? 'comment' : /issue\(id/.test(init.body) && /^query/.test(JSON.parse(init.body).query) ? 'issue' : 'other';
+    sent.push(what);
+    const next = typeof left[0] === 'object' ? (left[0].on === what ? left.shift().is : null) : left.shift();
+    if (next === 'gone') throw new Error('fetch failed');
+    if (next) return answer(next, { errors: [{ message: `HTTP ${next}` }] });
+    if (what === 'token') return answer(200, { access_token: 't' });
+    const { query, variables: v } = JSON.parse(init.body);
+    if (what === 'state' || what === 'comment') return answer(200, { data: {} });
+    if (/viewer/.test(query)) return answer(200, { data: { viewer: { id: 'me' } } });
+    if (/team\(id/.test(query)) return answer(200, { data: { team: { states: { nodes: STATES.map((name) => ({ id: `s-${name}`, name })) } } } });
+    const i = issues[v.id];
+    if (!i) return answer(200, { data: null, errors: [{ message: 'Entity not found: Issue', extensions: { type: 'invalid input', code: 'INPUT_ERROR', statusCode: 400 } }] });
+    return answer(200, { data: { issue: { id: 'i', identifier: i.key ?? v.id, previousIdentifiers: i.previousKeys ?? [], team: { id: 't' }, state: { name: i.state }, delegate: null, comments: { nodes: [] } } } });
+  };
+  return { sent, waited, linear: () => linearClient(KEY2, { ask, sleep: async (ms) => { waited.push(ms / 1000); }, log: () => {} }) };
+}
+const live = (ev, w) => handleWith(ev, { linear: w.linear, files: async () => ['tools/x.mjs'] });
+
+test('POS-1417: a number nobody has fails the check, with its number; one that is there moves (control)', async () => {
+  const none = wire({}), r = await live(event('closed', { merged: true }), none);
+  assert.equal(r.check.ok, false); assert.match(r.check.summary, /WLD-51 not found on Linear, so nothing moves/); assert.ok(!none.sent.includes('state'));
+  const there = wire({ 'WLD-51': { state: 'In Review' } }), ok = await live(event('closed', { merged: true }), there);
+  assert.equal(ok.check.ok, true); assert.ok(there.sent.includes('state'));
+});
+test('POS-1417: a PR closed unmerged is never looked up, at the close or at an edit later; an open one that is edited is (control)', async () => {
+  for (const [ev, sent, ok] of [[event('closed'), 0, true], [event('edited', { state: 'closed' }), 0, true], [event('edited', { state: 'open' }), 1, false], [event('edited', { state: 'closed', merged: true }), 1, false]]) {
+    const w = wire({}), r = await live(ev, w); assert.deepEqual([w.sent.filter((x) => x === 'issue').length, r.check.ok], [sent, ok], `${ev.action} ${ev.pull_request.state}`);
+  }
+});
+test('POS-1417: an old number Linear follows to its new one (UI-55, now POS-2050) is found, moves, and stays green', async () => {
+  const w = wire({ 'UI-55': { key: 'POS-2050', previousKeys: ['POS-2050', 'UI-55'], state: 'In Review' } }), r = await live(ui('closed', { merged: true }), w);
+  assert.equal(r.check.ok, true); assert.deepEqual(r.did, ['POS-2050: In Review → On the Train']);
+});
+test('POS-1417: Linear away for a minute is waited out: no answer, 429 and 5xx, on any call', async () => {
+  for (const down of [['gone'], [503, 502, 'gone'], [429], [{ on: 'issue', is: 503 }, { on: 'issue', is: 'gone' }], [{ on: 'state', is: 500 }]]) {
+    const w = wire({ 'WLD-51': { state: 'In Review' } }, down), r = await live(event('closed', { merged: true }), w);
+    assert.deepEqual([r.check.ok, r.did], [true, ['WLD-51: In Review → On the Train']], JSON.stringify(down)); assert.deepEqual(w.waited, PAUSES.slice(0, down.length));
+  }
+});
+test('POS-1417: Linear away for longer fails the run, by name, after about a minute; so does a refused key, at once', async () => {
+  const w = wire({ 'WLD-51': { state: 'In Review' } }, Array(9).fill('gone'));
+  await assert.rejects(() => live(event('closed', { merged: true }), w), /Linear can't be reached \(fetch failed\)/);
+  assert.deepEqual([w.waited, w.sent.length], [PAUSES, PAUSES.length + 1]); assert.ok(PAUSES.reduce((a, b) => a + b) >= 60);
+  const refused = wire({}, [401]);
+  await assert.rejects(() => live(event('closed', { merged: true }), refused), /Linear token: HTTP 401/); assert.deepEqual(refused.waited, []);
+  // any other refusal of the lookup is the handler's trouble, never read as "that number doesn't exist"
+  await assert.rejects(() => live(event('closed', { merged: true }), wire({ 'WLD-51': { state: 'In Review' } }, [{ on: 'issue', is: 400 }])), /Linear: HTTP 400/);
+});
+// Truey's FIX on #19: a tag or a join asked a new client for each issue, and each waited anew: five issues took 350 s or 750 s,
+// and at 300 s GitHub ends the job as "cancelled", which rings nobody.
+test('POS-1417: a long outage costs one run its pauses once, however many issues it has, refused or hanging, from the start or from the middle', async () => {
+  const keys = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => `WLD-${n}`), issues = Object.fromEntries(keys.map((k) => [k, { state: 'In Review' }]));
+  const prs = keys.map((k, i) => prOf(event('closed', { merged: true, base: 'main', head: `hotfix/${i}`, body: `closes ${k}` })));
+  const tag = (w) => handleTag(tagEvent(), { linear: w.linear, tagPrs: async () => ({ prs }) });
+  const join = (w) => handleWith(event('closed', { merged: true, head: 'project/hearth', body: '' }), { linear: w.linear, joinPrs: async () => ({ prs: prs.map((p) => ({ ...p, base: 'project/hearth' })) }) });
+  const okFirst = (n, how) => [...Array(n).fill(0), ...Array(99).fill(how)]; // 0: that call is answered as usual
+  for (const run of [tag, join]) for (const how of ['gone', 503]) for (const before of [0, 5]) {
+    const w = wire(issues, okFirst(before, how)), said = await run(w).then(() => 'no failure', (e) => e.message);
+    for (const k of keys.slice(before ? 1 : 0)) assert.match(said, new RegExp(`${k}: Linear(?: can't be reached| token: HTTP 503|: HTTP 503)`), `${run.name} ${how} ${before}`);
+    const seconds = w.waited.reduce((a, b) => a + b, 0) + 20 * (w.sent.length - before); // each unanswered call may hang its 20 seconds
+    assert.deepEqual(w.waited, PAUSES); assert.ok(seconds <= 200, `${seconds} s at the worst, of the job's 300`);
+  }
+  const fine = wire(issues, ['gone']); await tag(fine); assert.equal(fine.sent.filter((x) => x === 'state').length, keys.length, 'control: a short one, and all eight move');
+});
+test('POS-1417: a comment is never sent twice: one whose answer is lost fails the run, as before', async () => {
+  const w = wire({ 'WLD-51': { state: 'Gated' } }, [{ on: 'comment', is: 502 }]);
+  await assert.rejects(() => live(event('closed', { merged: true }), w), /502/);
+  assert.equal(w.sent.filter((x) => x === 'comment').length, 1);
+});
+test("POS-1417: a release tag or a join whose PR names a missing issue fails after the others are done", async () => {
+  const range = { prs: [prOf(event('closed', { merged: true, base: 'main', head: 'hotfix/a', body: 'closes WLD-404' })), prOf(event('closed', { merged: true, base: 'main', head: 'hotfix/b', body: 'closes WLD-51' }))] };
+  const tag = stubLinear({ 'WLD-51': { state: 'In Review' } });
+  await assert.rejects(() => handleTag(tagEvent(), { linear: tag, tagPrs: async () => range }), /WLD-404: not found on Linear \(#51 names it\)/);
+  assert.deepEqual(tag.calls.filter((c) => c[0] === 'state'), [['state', 'id-WLD-51', 's-Hotfixed']]);
+  const inProject = { prs: range.prs.map((p) => ({ ...p, base: 'project/hearth' })) }, joined = stubLinear({ 'WLD-51': { state: 'In Review' } });
+  await assert.rejects(() => handleWith(event('closed', { merged: true, head: 'project/hearth', body: '' }), { linear: joined, joinPrs: async () => inProject }), /WLD-404: not found/);
+  assert.deepEqual(joined.calls.filter((c) => c[0] === 'state'), [['state', 'id-WLD-51', 's-On the Train']]);
+});
+test('POS-1417: the whole program without a key: our PR that names an issue fails the "linear" step; everybody else\'s, and one that names none, passes', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'handler-1417-'));
+  const program = (ev, dry) => { const f = join(dir, 'ev.json'), out = join(dir, 'out'); writeFileSync(f, JSON.stringify(ev)); writeFileSync(out, ''); const env = { ...process.env, HANDLER_DRY: dry, GITHUB_OUTPUT: out, GITHUB_STEP_SUMMARY: '' }; delete env.LINEAR_APP; const r = spawnSync(process.execPath, [fileURLToPath(new URL('./handler.mjs', import.meta.url)), f], { encoding: 'utf8', env }); return [r.status, /check_ok=(\w+)/.exec(readFileSync(out, 'utf8'))?.[1] ?? null, r.stderr]; };
+  for (const dry of ['1', '0']) { // until this, the dry one read "not found on Linear" and ended green: that is what postmark-telemetry ran
+    const [code, ok, said] = program(event('closed', { merged: true }), dry);
+    assert.deepEqual([code, ok], [2, null]); assert.match(said, /no Linear key \(LINEAR_APP is empty/);
+    for (const [why, ev] of [["a fork's", event('closed', { merged: true, headRepo: 'someone/postmark-office' })], ["a stranger's", event('opened', { author: 'a-stranger' })], ['no issue named', event('opened', { draft: true, head: 'tidy-up', body: 'a draft' })], ['a STAR number', event('opened', { draft: true, head: 'star-12-x', body: 'closes STAR-12' })], ['closed unmerged', event('closed')], ['closed unmerged, edited later', event('edited', { state: 'closed' })]]) assert.deepEqual(program(ev, dry).slice(0, 2), [0, 'true'], why);
+  }
+});
+
 // ── Alance merges and opens PRs as alance-starforge[bot] (POS-1915; since 29 December 2026) ──
 const ALANCE = 'alance-starforge[bot]';
 const W31 = 'train/y1-w31';
