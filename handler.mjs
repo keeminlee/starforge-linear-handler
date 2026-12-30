@@ -13,7 +13,7 @@
 // "linear" step fails, which is what the sentinel's probe reads; review-handler #3).
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { decide, decideJoin, decideTag, hasReleaseTags, isJoin, issueKeyOf, joinIntents, pathsOf, previousTag, prNumbersOf, rungOf, tagIntents, tagOf, takesMain } from './handler-core.mjs';
+import { decide, decideJoin, decideTag, hasReleaseTags, isJoin, issueKeyOf, joinIntents, pathsOf, previousTag, prNumbersOf, rungOf, tagIntents, tagOf, takesMain, sayingOldNumber } from './handler-core.mjs';
 
 const CONFIG = JSON.parse(readFileSync(new URL('./handler-config.json', import.meta.url), 'utf8'));
 
@@ -51,6 +51,7 @@ export async function handle(ev, deps, { dry = false, log = () => {} } = {}) {
   const client = async () => (linear ??= typeof deps.linear === 'function' ? await deps.linear() : deps.linear);
   const issue = key ? await (await client()).issue(key) : null;
   const r = decide({ event, pr, issue });
+  if (issue) r.note = sayingOldNumber(r.note, key, issue);
   const did = [];
   const failed = [];
   if (event === 'closed' && pr.merged && isJoin(pr) && rungOf(pr.author) && rungOf(pr.mergedBy)) await joinMoves(pr, deps, client, { dry, did, failed, log });
@@ -131,6 +132,7 @@ async function joinMoves(pr, deps, client, { dry, did, failed, log }) {
     try {
       const issue = await (await client()).issue(key);
       const r = decideJoin({ join: pr, pr: built, issue, kind });
+      if (issue) r.note = sayingOldNumber(r.note, key, issue);
       if (issue && r.move) {
         const stateId = await (await client()).stateId(issue.teamId, r.move);
         if (!stateId) throw new Error(`team of ${issue.key} has no state "${r.move}"`);
@@ -167,6 +169,7 @@ export async function handleTag(ev, deps, { dry = false, log = () => {} } = {}) 
     try {
       const issue = await (await client()).issue(key);
       const r = decideTag({ tag, pr, issue, kind });
+      if (issue) r.note = sayingOldNumber(r.note, key, issue);
       if (issue && r.move) {
         const stateId = await (await client()).stateId(issue.teamId, r.move);
         if (!stateId) throw new Error(`team of ${issue.key} has no state "${r.move}"`);
@@ -206,10 +209,10 @@ async function linearClient(env) {
   const states = {};
   return {
     async issue(key) {
-      const d = await gql('query($id:String!){ issue(id:$id){ id identifier team{ id } state{ name } delegate{ id } comments(first:100){ nodes{ body user{ id } } } } }', { id: key });
+      const d = await gql('query($id:String!){ issue(id:$id){ id identifier previousIdentifiers team{ id } state{ name } delegate{ id } comments(first:100){ nodes{ body user{ id } } } } }', { id: key });
       const i = d.issue;
       if (!i) return null;
-      return { id: i.id, key: i.identifier, teamId: i.team.id, state: i.state.name, delegateId: i.delegate?.id ?? null,
+      return { id: i.id, key: i.identifier, previousKeys: i.previousIdentifiers, teamId: i.team.id, state: i.state.name, delegateId: i.delegate?.id ?? null,
         handlerNotes: i.comments.nodes.filter((c) => c.user?.id === viewer).map((c) => c.body) };
     },
     async stateId(teamId, name) {

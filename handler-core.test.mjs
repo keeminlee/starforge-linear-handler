@@ -27,6 +27,14 @@ test('done line: CORE and CON are our teams (STAR-141)', () => {
   assert.deepEqual(doneLine('closes CORE-25'), { kind: 'closes', key: 'CORE-25' });
   assert.deepEqual(doneLine('closes CON-6'), { kind: 'closes', key: 'CON-6' });
 });
+// CORE-416 (Darko, 2026-12-29: "let's swap UI"): QUA is ours; without it "closes QUA-7" read as no done line.
+test('done line: QUA is our team (CORE-416)', () => {
+  assert.deepEqual(doneLine('closes QUA-7'), { kind: 'closes', key: 'QUA-7' });
+  assert.deepEqual(doneLine('unsure · QUA-7'), { kind: 'unsure', key: 'QUA-7' });
+  assert.equal(branchKey('qua-7-a-check'), 'QUA-7');
+  const r = run('closed', { merged: true, headRef: 'qua-7-a-check', body: 'closes QUA-7' }, issue('In Review', 'QUA-7'));
+  assert.equal(r.move, 'On the Train');
+});
 // Darko's 2026-11-25 split: UI ("Interfaces", Facet's team) is ours too; without it "closes UI-7" read as no done line.
 test('done line: UI is our team (Darko, 2026-11-25)', () => {
   assert.deepEqual(doneLine('closes UI-7'), { kind: 'closes', key: 'UI-7' });

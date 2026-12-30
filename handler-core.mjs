@@ -10,8 +10,8 @@
 //             the caller delegates the issue to it, and the house's doorbell rings the new holder (rule 6)
 //     check   { ok, summary } for the PR's own check run: a ready PR without a done line fails it
 
-// UI: Interfaces, Facet's team (Darko's split, 2026-11-25)
-export const TEAMS = ['POS', 'WLD', 'CORE', 'CON', 'UI'];
+// QUA: Quality, in UI's place (CORE-416, Darko 2026-12-29). UI stays, because an open PR may still name an old UI number.
+export const TEAMS = ['POS', 'WLD', 'CORE', 'CON', 'QUA', 'UI'];
 export const RED_ZONE = new Set(['Gated', 'Needs a Sitting', "Darko's Call"]);
 const RANK = { Backlog: 0, Ready: 1, Queued: 1, Building: 2, 'In Review': 3, 'On the Train': 4, 'Awaiting Settlement': 4, Hotfixed: 5, Shipped: 5, Done: 5, Canceled: 5, Duplicate: 5 };
 
@@ -67,6 +67,12 @@ export function pathsOf(apiFiles) {
 
 /** postmark-site's paths that go live on merge to main, no tag (SHIPPING § 4). */
 export const SITE_LIVE_PATHS = ['tools/', 'public/atelier/postmark/', 'src/data/postmark/', 'public/renditions/'];
+
+/** Every number an issue answers to: its own, and the ones it had before it moved team (Linear's previousIdentifiers). A PR
+ *  may still name an old one: UI-55 after its move to POS (CORE-416). */
+const numbersOf = (issue) => [issue.key, ...(issue.previousKeys ?? [])];
+/** A note's words, with the old number said once when that is what the PR names; the note itself uses the issue's own. */
+export const sayingOldNumber = (note, named, issue) => (note && !note.includes(named) ? `${note} (The PR says ${named}, ${issue.key}'s old number.)` : note);
 
 /** The issue a PR is about: its done line's, else its branch's; null when neither names one of ours. */
 export function issueKeyOf(pr) {
@@ -126,8 +132,9 @@ const hotfixNote = (pr, key) => `${label(pr)} merged to ${pr.base} as a hotfix a
 // Only for the repos with release tags (office, site), and only this repo's own note: a site hotfix note must not hold an
 // office train PR (Truey, STAR-203). The note starts with `label(pr)`, so the match is anchored on `<repo>#<n>`.
 const repoName = (repo) => String(repo).replace(/^postmark-town\//, '');
-const hotfixOnMain = (issue, key, repo) => hasReleaseTags(repo)
-  && (issue.handlerNotes ?? []).some((n) => new RegExp(`^${repoName(repo).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}#\\d+ merged to (?:main|master) as a hotfix and closes ${key};`).test(n));
+// The note may be from before the issue moved team, so it may name an old number (CORE-416).
+const hotfixOnMain = (issue, repo) => hasReleaseTags(repo)
+  && (issue.handlerNotes ?? []).some((n) => new RegExp(`^${repoName(repo).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}#\\d+ merged to (?:main|master) as a hotfix and closes (?:${numbersOf(issue).join('|')});`).test(n));
 // The town has no release tag: its main is live on merge (SHIPPING § 1), so a town hotfix is Hotfixed at the merge.
 const isTown = (repo) => repoName(repo) === 'postmark';
 /** The town's law files, which count as code (Wright, 2026-11-18 10:25 EST: SHIPPING § 1's town row lists "the law files" with
@@ -174,9 +181,10 @@ export function decide({ event, pr, issue }) {
       : { ok: true, summary: `done line: ${d.kind === 'part' ? `part ${d.n} of ${d.m}` : d.kind} · ${d.key}` };
 
   if (!rungOf(pr.author)) return none({ ok: true, summary: 'not one of our authors; Linear untouched' });
-  const key = issueKeyOf(pr);
-  if (!key) return none(check);
-  if (!issue || issue.key !== key) return none({ ...check, summary: `${check.summary}; ${key} not found on Linear` });
+  const named = issueKeyOf(pr);
+  if (!named) return none(check);
+  if (!issue || !numbersOf(issue).includes(named)) return none({ ...check, summary: `${check.summary}; ${named} not found on Linear` });
+  const key = issue.key; // the number it has now
 
   const merged = event === 'closed' && pr.merged;
   if (merged && !rungOf(pr.mergedBy)) return none({ ...check, summary: `${check.summary}; merged by someone not ours, so Linear is untouched` });
@@ -256,7 +264,7 @@ export function decide({ event, pr, issue }) {
   }
   const r = routeOf(pr.repo, pr.base, pr.files ?? null);
   // a train copy of a hotfix that is already on main (STAR-203 rule 2): the issue waits for its tag, it doesn't ride the train
-  if (r.to === 'On the Train' && hotfixOnMain(issue, key, pr.repo)) {
+  if (r.to === 'On the Train' && hotfixOnMain(issue, pr.repo)) {
     return { move: null, ladder: null, check, note: `${label(pr)} merged into ${pr.base} and closes ${key}: a train copy of a hotfix that's on main; Hotfixed comes at the tag. ${key} stays in ${issue.state}.` };
   }
   if (r.to) return { move: forward(issue.state, r.to) ? r.to : null, note: null, ladder: null, check };
