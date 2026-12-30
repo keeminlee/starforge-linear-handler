@@ -375,9 +375,11 @@ test('rungs: a pod App is its lead; Wright for in-session and Keemin; a meep app
   assert.equal(rungOf('jetto-starforge[bot]'), 'jetto');
   assert.equal(rungOf('app/jetto-starforge'), 'jetto');
   assert.equal(rungOf('app/facet-starforge'), 'facet'); // CORE-88: Facet's PRs read "not one of our authors"
+  assert.equal(rungOf('alance-starforge[bot]'), 'alance'); // POS-1915: Alance's merges read "merged by someone not ours"
+  assert.equal(rungOf('app/alance-starforge'), 'alance');
   assert.equal(rungOf('wright-starforge'), 'wright');
   assert.equal(rungOf('keeminlee'), 'wright');
-  for (const who of ['rei-starforge', 'postmark-architect-meep', 'foundoutanyway', undefined]) assert.equal(rungOf(who), null);
+  for (const who of ['alance-starforge', 'rei-starforge', 'postmark-architect-meep', 'foundoutanyway', undefined]) assert.equal(rungOf(who), null);
 });
 test('B: an in-session lane’s unsure goes to Wright', () => {
   assert.equal(run('closed', { merged: true, body: 'unsure · WLD-51', author: 'wright-starforge' }, issue('In Review')).ladder, 'wright');

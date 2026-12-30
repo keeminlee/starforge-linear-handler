@@ -16,7 +16,7 @@ postmark-telemetry `docs/canon/`). Every PR event in postmark-town's repos runs 
   when it finishes it: a `closes` line or the last part (`part M of M`); an earlier part, unsure or no line leaves the
   state where it is. A merge goes by its done line: closes is routed by repo and base; a part stays Building; unsure (or no line) holds the state, leaves a note, and delegates
   the issue to the lane's first rung.
-- Only our own authors' PRs touch Linear: the pod Apps, wright-starforge and keeminlee. A fork's PR never does. The
+- Only our own authors' PRs touch Linear: the pod Apps, Jetto's and Alance's Apps, wright-starforge and keeminlee. A fork's PR never does. The
   handler never checks out or runs PR code.
 
 `handler-core.mjs` is pure, and every arrow is a test (`node --test`). `handler.mjs` adds GitHub's event and Linear
@@ -61,7 +61,8 @@ which is the PR author's to fix and never an alarm.
   which no lane had started. The check refuses a ready PR that carries one (above), so this is the old behaviour for a
   PR that got through anyway.
 - **Hotfixed at the tag (STAR-203).** The caller's `on: push: tags: ["release/*"]` fires on a hand-pushed release tag
-  (a tag pushed with `GITHUB_TOKEN`, the weekly ship's own, fires nothing). In office and site (the repos that cut
+  (a tag pushed with `GITHUB_TOKEN`, the weekly ship's own, fires nothing: at a weekly ship the handler moves no issue,
+  and whoever runs the ship sets Shipped on what is On the Train). In office and site (the repos that cut
   release tags) the handler reads the commits between the previous release tag (by week, then patch number) and this
   one, finds the PRs they name, and sets each PR's issue to Hotfixed when the PR merged into `main` from a branch that
   is not `train/*` or `take-main/*`, by one of ours, with a `closes` or last-part done line. An `unsure` PR gets a note

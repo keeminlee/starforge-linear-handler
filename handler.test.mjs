@@ -475,6 +475,55 @@ test('#8: a dry run says the note, and a repeat says "note already there"', asyn
   const r2 = await handle(event('converted_to_draft', { draft: true }), again, { dry: true });
   assert.deepEqual(r2.did, ['WLD-51: note already there']);
 });
+// ── Alance merges and opens PRs as alance-starforge[bot] (POS-1915; since 29 December 2026) ──
+const ALANCE = 'alance-starforge[bot]';
+const W31 = 'train/y1-w31';
+test('POS-1915: a merge by Alance into a train moves its issue; the same merge by a stranger does nothing (control)', async () => {
+  for (const [mergedBy, calls] of [[ALANCE, [['state', 'id-WLD-51', 's-On the Train']]], ['a-stranger', []]]) {
+    const L = stubLinear({ 'WLD-51': { state: 'In Review' } });
+    await handle(event('closed', { merged: true, mergedBy, base: W31 }), L);
+    assert.deepEqual(L.calls, calls, mergedBy);
+  }
+});
+test("POS-1915: Alance's own PR: marked ready it goes to In Review, back to draft to Building; merged unsure, the issue is Alance's", async () => {
+  const after = async (state, ev) => { const L = stubLinear({ 'WLD-51': { state } }); await handle(ev, L); return L.calls.map((c) => (c[0] === 'comment' ? ['comment'] : c)); };
+  assert.deepEqual(await after('Building', event('ready_for_review', { author: ALANCE })), [['state', 'id-WLD-51', 's-In Review']]);
+  assert.deepEqual(await after('In Review', event('converted_to_draft', { author: ALANCE, draft: true })), [['state', 'id-WLD-51', 's-Building']]);
+  assert.deepEqual(await after('In Review', event('closed', { author: ALANCE, merged: true, mergedBy: ALANCE, body: 'unsure · WLD-51' })), [['comment'], ['delegate', 'id-WLD-51', '1f0195d6-bd1d-4f7d-828d-b8c70a746fb0']]);
+  assert.deepEqual(await after('Building', event('ready_for_review', { author: 'a-stranger' })), [], 'control');
+});
+// A tag's range is read when the tag is pushed, so whoever merged a PR in it is judged by the list of that day: a hotfix Alance
+// merged before the handler knew the name moves too. The PRs the train carried aren't a tag's to move, whoever merged them: they
+// are On the Train, and the ship sets Shipped by hand (README § Known behaviours).
+test("POS-1915: a release with Alance's merges in it, from before the handler knew the name or after: the hotfix is Hotfixed, the train's stay On the Train", async () => {
+  const merge = (n, by, o) => ({ ...apiPr(n, o), merged_by: { login: by } });
+  const range = `/repos/${REPO}/compare/release%2F2026-w47.17...release%2F2026-w47.18`;
+  const api = (by) => fakeApi({
+    [range]: { ahead_by: 3, commits: ['Merge pull request #2001 from postmark-town/hotfix/x', 'Merge pull request #2002 from postmark-town/wld-2-x', `Merge pull request #2003 from postmark-town/${W31}`].map((message) => ({ commit: { message } })) },
+    [`/repos/${REPO}/pulls/2001`]: merge(2001, by, { body: 'closes WLD-1' }),
+    [`/repos/${REPO}/pulls/2002`]: merge(2002, by, { body: 'closes WLD-2', base: W31, head: 'wld-2-x' }),
+    [`/repos/${REPO}/pulls/2003`]: merge(2003, by, { body: 'The release', head: W31 }),
+  });
+  for (const [by, states] of [[ALANCE, [['state', 'id-WLD-1', 's-Hotfixed']]], ['a-stranger', []]]) {
+    const L = stubLinear({ 'WLD-1': { state: 'In Review' }, 'WLD-2': { state: 'On the Train' } });
+    await handleTag(tagEvent(), { linear: L, tagPrs: (repo, tag) => tagPrsWith(api(by), repo, tag) });
+    assert.deepEqual(L.calls.filter((c) => c[0] === 'state'), states, by);
+  }
+});
+test("POS-1915: the train itself merged into main, by Alance or anyone, moves nothing", async () => {
+  for (const mergedBy of [ALANCE, 'wright-starforge']) {
+    const L = stubLinear({ 'WLD-51': { state: 'On the Train' } });
+    await handle(event('closed', { author: ALANCE, merged: true, mergedBy, base: 'main', head: W31, body: 'The release' }), L);
+    assert.deepEqual(L.calls, [], mergedBy);
+  }
+});
+test("POS-1915: a Project Alance joins to a train: its pieces' issues go On the Train", async () => {
+  const piece = prOf(event('closed', { merged: true, mergedBy: ALANCE, base: 'project/hearth', body: 'closes WLD-1', head: 'wld-1-x' }));
+  const L = stubLinear({ 'WLD-1': { state: 'In Review' } });
+  await handleWith(event('closed', { author: ALANCE, merged: true, mergedBy: ALANCE, base: W31, head: 'project/hearth', body: '' }), { linear: L, joinPrs: async () => ({ prs: [piece] }) });
+  assert.deepEqual(L.calls.filter((c) => c[0] === 'state'), [['state', 'id-WLD-1', 's-On the Train']]);
+});
+
 // Wright, on #17: a merge on an issue in any waiting state leaves its own note, a second one for a second fact.
 const WAITING = ['Gated', 'Needs a Sitting', 'Needs a Decision', 'Needs Doing', 'Needs Checking', "Darko's Call"];
 const SAYS = [['closes WLD-51', 'merged and closes WLD-51'], ['unsure · WLD-51', 'merged, unsure whether it finishes WLD-51'], ['no line', 'merged, unsure whether it finishes WLD-51'], ['part 2 of 2 · WLD-51', 'merged and closes WLD-51'], ['part 1 of 2 · WLD-51', 'merged, part 1 of 2 of WLD-51']];
